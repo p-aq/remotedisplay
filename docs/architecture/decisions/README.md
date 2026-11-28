@@ -49,3 +49,4 @@ architecture README's change log (and its departures table, if it departs).
 | [0032](0032-app-update-replaces-the-camera-extension.md) | A new app version asks macOS to replace the installed camera extension | Accepted | Follows (Packaging › Updates); says how |
 | [0033](0033-who-may-feed-the-camera.md) | Who may feed Remote Display Camera, now that the extension can't ask macOS | Accepted | Changes 0019's feeder rule; keeps its goal |
 | [0034](0034-engine-opens-the-app.md) | The engine stays in Contents/MacOS and opens the app when macOS asks it to | Accepted | The engine handles open and reopen; keeps the shared code identity |
+| [0036](0036-remote-display-mc.md) | The fork is Remote Display MC, with identifiers of its own | Accepted | Outside the spec; departs from the original's name and identifiers |
