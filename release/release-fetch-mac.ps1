@@ -12,7 +12,7 @@ $out = Join-Path $root 'remotedisplay\out'; New-Item -ItemType Directory -Force 
 $version = ((Get-Content (Join-Path $root 'client\pubspec.yaml') | Select-String '^version:') -replace 'version:\s*', '' -split '\+')[0].Trim()
 if (-not $Tag) { $Tag = "v$version" }
 $remote = "$($cfg.sshUser)@$($cfg.macHost)"
-$files = ssh -o BatchMode=yes $remote "ls ~/workspace/remotedisplay/release/out/RemoteDisplay-*$version* 2>/dev/null"
+$files = ssh -o BatchMode=yes $remote "ls ~/workspace/remotedisplay/release/out/RemoteDisplay-*${version}-* 2>/dev/null"
 if (-not $files) { throw "No $version artifacts on the Mac (run tools/release-mac.sh there)" }
 foreach ($f in $files) { scp -o BatchMode=yes "${remote}:$f" $out; Write-Host "fetched: $(Split-Path $f -Leaf)" }
 # The tag goes on the commit the Mac built these from (see release-mac.sh).

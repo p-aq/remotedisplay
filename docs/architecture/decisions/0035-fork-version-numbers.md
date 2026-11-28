@@ -31,12 +31,12 @@ version that marks the build as the fork's, 1.0.16-paq.1.
     B, written by hand. `release-mac.sh` stops when they don't match `pubspec.yaml`.
     Remote Display Camera gets the same pair from the Makefile, so the new version replaces
     the installed extension (0032).
-  - Windows: Flutter's file version is 1,0,16,B; the version strings and the installer's
-    `AppVersion` keep 1.0.16-paq.1.
+  - Windows: Flutter's file version is 1,0,16,B, the build number in fourth place. The
+    exe's version strings say 1.0.16-paq.1+B, and the installer's `AppVersion` 1.0.16-paq.1.
   - Android: `versionName` 1.0.16-paq.1, `versionCode` B.
 - **Both apps show `X.Y.Z-paq.N (B)`.** They turn a four-number version back into that form,
   so the About boxes, the server's menu and the controller's footer read the same on every
-  platform.
+  platform. On macOS that includes the controller's standard About panel, from its app menu.
 - **The update checks compare four numbers, N being the fourth** (0 when there is none):
   1.0.16 < 1.0.16-paq.1 < 1.0.16-paq.2 < 1.0.17 < 1.1.0. Before, they stopped at three, so
   1.0.16-paq.2 wouldn't have counted as newer than 1.0.16-paq.1.
@@ -47,10 +47,16 @@ version that marks the build as the fork's, 1.0.16-paq.1.
   1.0.16. Nothing here sorts versions that way: the update checks use the order above, and
   GitHub's `releases/latest` is the newest release not marked as a pre-release. The release
   scripts don't mark them.
+- **Builds already installed as 1.0.16 (17) aren't told about 1.0.16-paq.N.** Their update
+  checks stop at three numbers, so they find 1.0.16-paq.1 equal to their own 1.0.16. Only
+  1.0.17 or later would reach them. Those are the fork's own test installs (the original's
+  builds ask the original's releases), so they are updated by hand once. 1.1.0 wouldn't have
+  had this gap.
 - **The macOS and iOS bundles read 1.0.16.1** in Finder's Get Info and in macOS's own
   dialogs, where the apps' text doesn't reach. Apple asks for three numbers in
-  `CFBundleShortVersionString`. Four numbers work outside the App Store, and Flutter
-  already makes them for the client.
+  `CFBundleShortVersionString`; Flutter makes four for the client anyway, and only the App
+  Store is known to refuse them. Still to see at a Mac: macOS replacing the installed
+  camera extension, 1.0.16 (17), with 1.0.16.1 (18).
 - **Moving to a newer original release starts N again**, as 1.0.17-paq.1. Releases that
   stay on 1.0.16 go on as 1.0.16-paq.2, and so on.
 - **Not decided here:** stamping the git commit into both apps, so About can link the exact

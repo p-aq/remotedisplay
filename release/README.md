@@ -5,9 +5,11 @@
 > and in the `v<version>` tag).
 >
 > **The fork's versions** (decision 0035): `X.Y.Z-paq.N`, where X.Y.Z is the original's
-> release the fork builds on and N counts the fork's releases on it, from 1. Fields that
-> take only numbers get `X.Y.Z.N`: the macOS and iOS bundles (`1.0.16.1`; Flutter makes it
-> for the client) and Windows' file version. Both apps show `1.0.16-paq.1 (18)`.
+> release the fork builds on and N counts the fork's releases on it, from 1. Apple's bundle
+> versions, which take only numbers, get `X.Y.Z.N` (`1.0.16.1`; Flutter makes it for the
+> client's macOS and iOS bundles). Windows' numeric file version is `X.Y.Z.B` (`1.0.16.18`).
+> Both apps show `1.0.16-paq.1 (18)`. Builds installed as 1.0.16 (17) don't see
+> 1.0.16-paq.N as an update: update them by hand once.
 >
 > **Version bump**: only when explicitly requested. When requested, the number changes
 > in `client/pubspec.yaml` (`version: X.Y.Z-paq.N+B`, B the build number, always one more),
