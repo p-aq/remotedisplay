@@ -42,7 +42,9 @@ class UpdateCheck {
     }
   }
 
-  /// "1.0.3" is newer than "1.0.2"; non-numeric parts count as 0.
+  /// "1.0.3" is newer than "1.0.2"; non-numeric parts count as 0. The fourth
+  /// number is the fork's release (decision 0035): 1.0.16 < 1.0.16-paq.1 <
+  /// 1.0.16-paq.2 < 1.0.17. Apple's form of 1.0.16-paq.1, "1.0.16.1", counts the same.
   static bool isNewer(String candidate, String current) {
     List<int> parts(String v) => v
         .split('+')
@@ -51,7 +53,7 @@ class UpdateCheck {
         .map((p) => int.tryParse(p.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
         .toList();
     final a = parts(candidate), b = parts(current);
-    for (var i = 0; i < 3; i++) {
+    for (var i = 0; i < 4; i++) {
       final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
       if (x != y) return x > y;
     }

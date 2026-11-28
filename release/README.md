@@ -1,12 +1,20 @@
 # release/ — Remote Display binaries
 
-> **Current version: 1.0.16** (source of truth: `version:` in `client/pubspec.yaml`; it's
-> reflected here, in the main README, and in the `v<version>` tag).
+> **Current version: 1.0.16-paq.1**, build 18 (source of truth: `version:` in
+> `client/pubspec.yaml`, `1.0.16-paq.1+18`; it's reflected here, in `server-mac/Info.plist`,
+> and in the `v<version>` tag).
+>
+> **The fork's versions** (decision 0035): `X.Y.Z-paq.N`, where X.Y.Z is the original's
+> release the fork builds on and N counts the fork's releases on it, from 1. Fields that
+> take only numbers get `X.Y.Z.N`: the macOS and iOS bundles (`1.0.16.1`; Flutter makes it
+> for the client) and Windows' file version. Both apps show `1.0.16-paq.1 (18)`.
 >
 > **Version bump**: only when explicitly requested. When requested, the number changes
-> in `client/pubspec.yaml` (`version: X.Y.Z+N`), in the main README and in this line, and
-> the next release uses the new tag. If not requested, the current version is reused (the
-> artifacts are re-uploaded/updated to the existing Release with `--clobber`).
+> in `client/pubspec.yaml` (`version: X.Y.Z-paq.N+B`, B the build number, always one more),
+> in `server-mac/Info.plist` (`CFBundleShortVersionString` `X.Y.Z.N`, `CFBundleVersion` B;
+> `release-mac.sh` stops if they don't match) and in this line, and the next release uses
+> the new tag. If not requested, the current version is reused (the artifacts are
+> re-uploaded/updated to the existing Release with `--clobber`).
 
 Binaries go to **GitHub Releases** of the (private) repo, tag `v<version>`. No
 binaries in git (`release/out/` is in .gitignore).
@@ -23,7 +31,8 @@ binaries in git (`release/out/` is in .gitignore).
 
 ## Full release flow
 
-1. Bump `version:` in `client/pubspec.yaml` and in the main README, commit+push.
+1. Bump `version:` in `client/pubspec.yaml` and the two versions in `server-mac/Info.plist`,
+   commit+push.
 2. **Windows PC**: `powershell -ExecutionPolicy Bypass -File release/release-windows.ps1 -Upload`
    (builds, validates, creates the `v<ver>` Release and uploads zip+installer). Over a
    non-interactive SSH session `gh` on the PC may be unauthenticated (401): then fetch the
@@ -47,7 +56,8 @@ binaries in git (`release/out/` is in .gitignore).
    and the one that creates the `v<ver>` release tags the commit it built (`--target`), so the
    release's source archives match its binaries: build from a pushed commit, and from the same
    commit on both machines. They stop when `v<ver>` already names another commit: this fork
-   inherited the original's tags up to `v1.0.16`, so its releases need versions of their own.
+   inherited the original's tags up to `v1.0.16`, so its releases need versions of their own
+   (`1.0.16-paq.N`, decision 0035).
    With the Developer ID identity present the two DMGs come out notarized and stapled
    (about 2–5 minutes per submission; `--skip-notarize` for a quick local build).
    - Server's `ENGINE_BIN`: defaults to `engine/rustdesk/target/release/rustdesk` (the monorepo's

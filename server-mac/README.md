@@ -212,7 +212,8 @@ Full setup and usage flow, as seen on the Tart test bench (resized; originals in
 
 At launch and every 6 hours the app asks the GitHub API for the latest release
 (`releases/latest`, one small request, User-Agent `RemoteDisplayServer/<version>`) and, if
-the tag is newer than `CFBundleShortVersionString`, shows *Version X is available* with a
+the tag is newer than `CFBundleShortVersionString` (four numbers, the fourth being the fork's
+release: decision 0035), shows *Version X is available* with a
 *Download* link in the header. Updating stays manual. The clients do the same once per launch
 on their home screen.
 

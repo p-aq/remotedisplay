@@ -21,6 +21,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/release/out"; mkdir -p "$OUT"
 VER=$(grep '^version:' "$ROOT/client/pubspec.yaml" | sed 's/version:[[:space:]]*//; s/+.*//')
+BUILD=$(grep '^version:' "$ROOT/client/pubspec.yaml" | sed -n 's/.*+//p')
+# The server's Info.plist holds Apple's numbers-only form of the version, 1.0.16.1 for
+# 1.0.16-paq.1, and the same build number (decision 0035). Flutter makes that form for the
+# client's macOS and iOS bundles; the server's is written by hand, so check it.
+PLIST_VER=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$ROOT/server-mac/Info.plist")
+PLIST_BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$ROOT/server-mac/Info.plist")
+APPLE_VER=$(printf '%s' "$VER" | tr -cd '0-9.')
+if [ "$PLIST_VER" != "$APPLE_VER" ] || [ "$PLIST_BUILD" != "$BUILD" ]; then
+  echo "ERROR: client/pubspec.yaml is $VER+$BUILD, so server-mac/Info.plist needs $APPLE_VER ($BUILD), not $PLIST_VER ($PLIST_BUILD)"
+  exit 1
+fi
 # Homebrew first: over a non-interactive SSH session the PATH doesn't include it and gh/others don't show up.
 export PATH="$HOME/flutter/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 echo "Remote Display $VER"
