@@ -27,7 +27,9 @@ window has a new engine, and nothing took its focus away.
 
 Later Flutter versions resume on becoming active
 ([flutter/flutter#188772](https://github.com/flutter/flutter/pull/188772), for
-[#155977](https://github.com/flutter/flutter/issues/155977)).
+[#155977](https://github.com/flutter/flutter/issues/155977)). They still report `hidden`
+while the prompt is up, so without `syncAppState` the menu would still stop closing until
+the prompt closed.
 
 ## The fix
 
@@ -43,7 +45,7 @@ opens.
 
 | Piece | What it is |
 |---|---|
-| `harness/run.sh` | Builds a small Flutter app in a temporary folder and runs it twice, as Flutter does it and through `syncAppState`, which it copies from the client's `MainFlutterWindow.swift`. It reports the second window's states and whether Flutter still lets it draw at the end. Exit status 0 when the fixed run draws |
+| `harness/run.sh` | Builds a small Flutter app in a temporary folder and runs it twice, as Flutter does it and through `syncAppState`, which it copies from the client's `MainFlutterWindow.swift`. It reports the second window's states and whether Flutter still lets it draw at the end. Exit status 0 when the fixed run goes `inactive`, then `resumed`, and draws; 1 when it doesn't; 2 when a run never lost focus (the dialog didn't show) or the build failed |
 | `harness/MainFlutterWindow.swift` | The app's windows: the home's engine, then, 1.5 s after launch, a second window with its own engine, as desktop_multi_window makes a session window |
 | `harness/main.dart` | Each window's Dart side: an animation, and a line twice a second with its frame count, its lifecycle state and `framesEnabled` |
 
@@ -62,7 +64,8 @@ FLUTTER=<the toolchain's flutter, tools/README.md> DEVELOPER_DIR=/Applications/X
 It takes about 35 s: the build, then two runs of about 10 s. During each, the app's two
 windows come to the front, and a dialog from `osascript` takes focus for 3 s and closes by
 itself. The dialog stands in for macOS's camera prompt, which can't be scripted. It covers
-neither window, as the prompt doesn't. `RD_KEEP=1` keeps the two runs' logs.
+neither window, as the prompt doesn't. Run it with the screen unlocked: on a locked screen
+nothing takes focus, and it says `INCONCLUSIVE`. `RD_KEEP=1` keeps the two runs' logs.
 
 ## Result
 
@@ -78,6 +81,10 @@ The home window went `resumed → inactive → resumed` in both runs. In the fir
 second window's frame count also stopped when it went `hidden`, and didn't move again. That
 count isn't part of the check: this app's second window gets vsync erratically, with or
 without the fix (in some runs thousands of frames a second, in others a handful in all).
+
+That run's states give the same verdict under the stricter check added after review, which
+also wants the fixed run to go `inactive`, then `resumed`. Run again at 21:13 with the screen
+locked, it said `INCONCLUSIVE`, as it should: neither window lost focus.
 
 Not tried here: the real prompt, and the client itself in a session. Those are in #97's
 pull request, to try at the Macs.

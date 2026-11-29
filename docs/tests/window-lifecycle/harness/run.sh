@@ -3,7 +3,8 @@
 # engine, opened while the app is on screen, stops drawing for good once the app loses
 # focus without being covered, unless the client's syncAppState has told it the app's
 # state. Builds a small app in a temporary folder and runs it twice. Each run takes the
-# screen for about 10 s: two small windows and a dialog that closes by itself.
+# screen for about 10 s: two small windows and a dialog that closes by itself. Exit
+# status: 0 pass, 1 fail, 2 no answer (the build failed, or the app didn't lose focus).
 #
 #   FLUTTER=/path/to/flutter harness/run.sh
 #
@@ -90,8 +91,9 @@ run() {
 }
 
 # The second window's states, in order, and whether Flutter lets it draw at the end
-# (SchedulerBinding.framesEnabled). Its frame count only shows that Dart runs: this
-# app's second window gets vsync erratically, with or without syncAppState.
+# (SchedulerBinding.framesEnabled), in STATES and DRAWS. Its frame count only shows that
+# Dart runs: this app's second window gets vsync erratically, with or without
+# syncAppState.
 report() {
     LINES=$(grep "WINDOW second" "$WORK/run-$1.log" || true)
     STATES=$(echo "$LINES" | sed 's/.*state=\([a-z]*\).*/\1/' | uniq | tr '\n' ' ' | sed 's/ $//; s/ / → /g')
@@ -100,16 +102,44 @@ report() {
         *) DRAWS="not drawing" ;;
     esac
     echo "$2: $STATES; at the end, $DRAWS"
-    [ "$DRAWS" = drawing ]
 }
 
 run 0
 run 1
 echo
-report 0 "As Flutter does it      " && echo "  (this Flutter no longer freezes the window: syncAppState may not be needed)" || true
-if report 1 "Through syncAppState    "; then
-    echo "PASS"
-else
-    echo "FAIL: Flutter stopped drawing the second window"
-    exit 1
-fi
+report 0 "As Flutter does it      "
+S0=$STATES
+report 1 "Through syncAppState    "
+S1=$STATES D1=$DRAWS
+# A run whose engine never left its first state didn't lose focus: the dialog didn't
+# show, or didn't take focus. Then the run says nothing either way.
+for S in "$S0" "$S1"; do
+    case "$S" in
+        *hidden* | *inactive*) ;;
+        *)
+            echo "INCONCLUSIVE: the app didn't lose focus in a run (is the screen locked? did the dialog show?)"
+            exit 2
+            ;;
+    esac
+done
+# Flutter after 3.24 resumes once the app is active again, but still reports hidden
+# while the dialog is up, so the hint goes by the whole run, not its end.
+case "$S0" in
+    *hidden*) ;;
+    *) echo "  (this Flutter never reports hidden here: syncAppState may not be needed)" ;;
+esac
+case "$S1" in
+    *hidden*) ;;
+    *inactive*resumed)
+        if [ "$D1" = drawing ]; then
+            echo "PASS"
+            exit 0
+        fi
+        ;;
+    *)
+        echo "INCONCLUSIVE: the app wasn't brought back to the front in the second run"
+        exit 2
+        ;;
+esac
+echo "FAIL: Flutter stopped drawing the second window"
+exit 1

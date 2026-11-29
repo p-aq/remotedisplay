@@ -104,9 +104,10 @@ class MainFlutterWindow: NSWindow {
     /// being covered, as at macOS's camera or microphone prompt, that engine reports
     /// `hidden`, and Dart stops drawing the window. Becoming active again reports `hidden`
     /// too, so it stays that way: the Devices menu stayed on screen as it was before the
-    /// tap. Later Flutter versions resume on becoming active (flutter/flutter#188772).
-    /// The engine isn't running yet here, so it logs that it couldn't send these two
-    /// states; it keeps them for the next change of focus.
+    /// tap. Later Flutter versions resume on becoming active (flutter/flutter#188772), but
+    /// still report `hidden` while the prompt is up. The engine isn't running yet here,
+    /// so it logs that it couldn't send these two states; it keeps them for the next
+    /// change of focus.
     static func syncAppState(_ engine: FlutterAppLifecycleDelegate) {
         engine.handleDidChangeOcclusionState?(
             Notification(name: NSApplication.didChangeOcclusionStateNotification, object: NSApp))
