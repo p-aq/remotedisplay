@@ -14,8 +14,8 @@ struct StatusMenu: View {
         if c.serviceRunning, let ts = c.tailscaleIP {
             Text("Tailscale  \(ts):\(String(ServerController.port))")
         }
-        if c.serviceRunning && !c.sessions.isEmpty {
-            Text("\(c.sessions.count) active session\(c.sessions.count == 1 ? "" : "s")")
+        if c.serviceRunning, let line = c.sessionsLine {
+            Text(line)
         }
         if let sender = c.cameraSender {
             Label("Camera from \(sender)", systemImage: "video.fill")
@@ -27,7 +27,7 @@ struct StatusMenu: View {
             }
         }
         if let other = c.otherCameraFeeder {
-            Label("Another program, \(other), is feeding Remote Display Camera",
+            Label("Another program, \(other), is feeding Remote Display Camera · quit it to free the camera",
                   systemImage: "exclamationmark.triangle.fill")
         }
         if let sender = c.microphoneSender {

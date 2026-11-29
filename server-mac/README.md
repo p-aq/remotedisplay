@@ -27,16 +27,19 @@ all the configuration and status:
   (decision 0019). Microphone shows Remote Display Microphone, the virtual mic's driver, which
   every build bundles: *Install…* copies it to `/Library/Audio/Plug-Ins/HAL` and restarts
   coreaudiod after one admin prompt, *Update…* when another version is installed, then
-  *Installed* (decision 0027).
+  *Installed* (decision 0027). While *Let controllers share their camera and microphone* is off,
+  an installed Camera or Microphone says to turn sharing on, with *Turn On*, and isn't ticked.
 - **Connect from another device**: LAN and Tailscale `ip:port` with copy.
-- **Active sessions**: connected peers (lsof on the engine, port 21118) + *Disconnect all*
-  (restarts the engine).
+- **Active sessions**: connected peers (lsof on the engine, port 21118), each shown by its
+  controller's name with the address under it once it has logged in
+  (`remotedisplay-sessions.json`; a peer still at the password shows only its address) +
+  *Disconnect all* (restarts the engine).
 - **Settings**: Open at Login, password (Set…/Change…), access mode, *Let controllers share their
   camera and microphone* (off by default; `remotedisplayd --set-device-forward on|off` over IPC,
   state read back from `remotedisplay-perms.json`'s `device_forward`). Forwarding itself comes with
   the camera & audio forwarding spec's Phases 1 and 2. *Remove Camera and Microphone* shows while
   Remote Display Camera is installed or waiting for approval, or Remote Display Microphone is
-  installed, and removes whichever is there; the microphone with an admin prompt.
+  installed, and, once confirmed, removes whichever is there; the microphone with an admin prompt.
 - **About**: engine version, open logs, reveal configuration.
 
 Opens by itself on startup if setup or password is missing; also on double-click on the app
@@ -126,7 +129,7 @@ as the UI, they share TCC permission attribution.
    # → .build/Remote Display Server.app
    ```
 
-`make sign` signs with the personal-team identity chosen by `sign-identity.sh` (see
+`make sign` signs with the team's identity chosen by `sign-identity.sh` (see
 *Signing* below), so TCC permissions survive rebuilds; without one it signs ad-hoc and the
 permissions have to be granted again after every rebuild.
 
@@ -212,14 +215,16 @@ Full setup and usage flow, as seen on the Tart test bench (resized; originals in
 
 At launch and every 6 hours the app asks the GitHub API for the latest release
 (`releases/latest`, one small request, User-Agent `RemoteDisplayServer/<version>`) and, if
-the tag is newer than `CFBundleShortVersionString`, shows *Version X is available* with a
+the tag is newer than `CFBundleShortVersionString` (four numbers, the fourth being the fork's
+release: decision 0035), shows *Version X is available* with a
 *Download* link in the header. Updating stays manual. The clients do the same once per launch
 on their home screen.
 
 ## Signing
 
-`make sign` picks the identity through `sign-identity.sh`: only Sam's personal team
-(K45698KZ4W), preferring a *Developer ID Application* certificate and falling back to
+`make sign` picks the identity through `sign-identity.sh`: only the team `team-id.sh`
+names (`RD_TEAM_ID`, else `~/.config/remotedisplay/signing.env`, else the original project's
+K45698KZ4W; see `release/README.md`), preferring a *Developer ID Application* certificate and falling back to
 *Apple Development*. Never the first "Apple Development" match in the keychain — on the
 build Mac that one belongs to another organisation.
 
