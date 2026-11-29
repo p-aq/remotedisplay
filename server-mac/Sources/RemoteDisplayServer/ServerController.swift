@@ -77,9 +77,23 @@ final class ServerController {
     private var updateTimer: Timer?
     var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
     var appBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
-    /// "1.0.11 (12)": the app's own build, shown in the window and the menu so a screenshot
-    /// always tells which version is running (the engine's "1.4.9" is RustDesk's number).
-    var versionLabel: String { appBuild.isEmpty ? appVersion : "\(appVersion) (\(appBuild))" }
+    /// "1.0.16-paq.1 (18)": the app's own build, shown in the window and the menu so a
+    /// screenshot always tells which version is running (the engine's "1.4.9" is RustDesk's
+    /// number).
+    var versionLabel: String {
+        let version = Self.displayVersion(appVersion)
+        return appBuild.isEmpty ? version : "\(version) (\(appBuild))"
+    }
+
+    /// The fork's version as people see it, "1.0.16-paq.1" (decision 0035). Info.plist holds
+    /// Apple's numbers-only form, "1.0.16.1".
+    static func displayVersion(_ version: String) -> String {
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { ("0"..."9").contains($0) } })
+        else { return version }
+        return "\(parts[0]).\(parts[1]).\(parts[2])-paq.\(parts[3])"
+    }
     /// Reason the engine CANNOT run on this Mac (architecture,
     /// file permissions, missing binary). While not nil, nothing works.
     var engineProblem: String?
@@ -705,13 +719,15 @@ final class ServerController {
         }.resume()
     }
 
-    /// "1.0.3" is newer than "1.0.2"; compares up to three numeric parts.
+    /// "1.0.3" is newer than "1.0.2"; compares up to four numeric parts, the fourth being the
+    /// fork's release (decision 0035): 1.0.16 < 1.0.16-paq.1 (Info.plist's 1.0.16.1) <
+    /// 1.0.16-paq.2 < 1.0.17.
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         func parts(_ v: String) -> [Int] {
             v.split(separator: "+").first.map(String.init)?.split(separator: ".").map { Int($0.filter(\.isNumber)) ?? 0 } ?? []
         }
         let a = parts(candidate), b = parts(current)
-        for i in 0..<3 {
+        for i in 0..<4 {
             let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
             if x != y { return x > y }
         }

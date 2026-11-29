@@ -22,9 +22,10 @@
         <string>MacOSX</string>
     </array>
     <key>CFBundleVersion</key>
-    <string>17</string>
+    <string>18</string>
+    <!-- Apple's numbers-only form of 1.0.16-paq.1 (decision 0035). -->
     <key>CFBundleShortVersionString</key>
-    <string>1.0.16</string>
+    <string>1.0.16.1</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSPrincipalClass</key>

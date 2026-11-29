@@ -5,8 +5,8 @@
 #   RemoteDisplay-<ver>-macos-client.dmg         macOS client (client/build-sign.sh + hdiutil)
 #   RemoteDisplay-Server-<ver>-macos.dmg         Remote Display Server.app (server-mac/make sign)
 #   RemoteDisplay-<ver>-ios.ipa                  iOS client signed with the development cert
-# Afterwards, from the Windows PC: tools/release-fetch-mac.ps1 fetches them via scp and
-# uploads them to the GitHub Release (the Mac doesn't have gh).
+# With --upload it publishes them itself; release/release-fetch-mac.ps1 on the Windows PC is
+# the alternative when the Mac's gh can't publish (scp, then upload from there).
 #
 # When the signing identity is a "Developer ID Application" certificate (see
 # server-mac/sign-identity.sh) the macOS apps and DMGs are also notarized with Apple and
@@ -21,6 +21,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/release/out"; mkdir -p "$OUT"
 VER=$(grep '^version:' "$ROOT/client/pubspec.yaml" | sed 's/version:[[:space:]]*//; s/+.*//')
+BUILD=$(grep '^version:' "$ROOT/client/pubspec.yaml" | sed -n 's/.*+//p')
+# The server's Info.plist holds Apple's numbers-only form of the version, 1.0.16.1 for
+# 1.0.16-paq.1, and the same build number (decision 0035). Flutter makes that form for the
+# client's macOS and iOS bundles; the server's is written by hand, so check it.
+PLIST_VER=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$ROOT/server-mac/Info.plist")
+PLIST_BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$ROOT/server-mac/Info.plist")
+APPLE_VER=$(printf '%s' "$VER" | tr -cd '0-9.')
+if [ "$PLIST_VER" != "$APPLE_VER" ] || [ "$PLIST_BUILD" != "$BUILD" ]; then
+  echo "ERROR: client/pubspec.yaml is $VER+$BUILD, so server-mac/Info.plist needs $APPLE_VER ($BUILD), not $PLIST_VER ($PLIST_BUILD)"
+  exit 1
+fi
 # Homebrew first: over a non-interactive SSH session the PATH doesn't include it and gh/others don't show up.
 export PATH="$HOME/flutter/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 echo "Remote Display $VER"
@@ -28,15 +39,27 @@ echo "Remote Display $VER"
 SKIP_ANDROID=0; SKIP_IOS=0; SKIP_CLIENT=0; SKIP_SERVER=0; SKIP_NOTARIZE=0; UPLOAD=0
 for a in "$@"; do case "$a" in --skip-android) SKIP_ANDROID=1;; --skip-ios) SKIP_IOS=1;; --skip-client) SKIP_CLIENT=1;; --skip-server) SKIP_SERVER=1;; --skip-notarize) SKIP_NOTARIZE=1;; --upload) UPLOAD=1;; esac; done
 
-# Signing identity (personal team only) and notarization. ~/.config/remotedisplay/signing.env
+# Signing identity (the team from server-mac/team-id.sh) and notarization. ~/.config/remotedisplay/signing.env
 # may set RD_NOTARY_PROFILE; it is optional. Notarization is attempted only with a Developer ID.
 # It may also set RD_SERVER_PROFILE and RD_CAMERA_PROFILE, the provisioning profiles for the
 # server app and Remote Display Camera; without both the server ships without the camera
 # extension (decision 0019).
+# The environment's RD_TEAM_ID and RD_RELEASE_REPO win over signing.env (release/README.md),
+# as they do for make sign and team-id.sh on their own.
+ENV_TEAM_ID="${RD_TEAM_ID-}"; ENV_RELEASE_REPO="${RD_RELEASE_REPO-}"
 [ -f "$HOME/.config/remotedisplay/signing.env" ] && . "$HOME/.config/remotedisplay/signing.env"
+[ -n "$ENV_TEAM_ID" ] && export RD_TEAM_ID="$ENV_TEAM_ID"
+[ -n "$ENV_RELEASE_REPO" ] && RD_RELEASE_REPO="$ENV_RELEASE_REPO"
 "$ROOT/server-mac/unlock-signing-keychain.sh"   # locked after a reboot → codesign would prompt
 NOTARY_PROFILE="${RD_NOTARY_PROFILE:-remotedisplay-notary}"
-SIGN_ID="$("$ROOT/server-mac/sign-identity.sh")" || SIGN_ID=""
+# The team (RD_TEAM_ID in signing.env for a fork; never in the repository) signs the Mac builds
+# and goes into the server's designated requirement and entitlements, so make sign gets it too.
+# iOS keeps the Xcode project's DEVELOPMENT_TEAM (release/README.md).
+TEAM_ID="$("$ROOT/server-mac/team-id.sh")"
+SIGN_ID="$("$ROOT/server-mac/sign-identity.sh" "$TEAM_ID")" || SIGN_ID=""
+# Where --upload publishes. The apps' update checks are compiled in (client/lib/update_check.dart,
+# ServerController.swift): publishing elsewhere means changing those too.
+RELEASE_REPO="${RD_RELEASE_REPO:-p-aq/remotedisplay}"
 NOTARIZE=0
 case "$SIGN_ID" in "Developer ID Application:"*) NOTARIZE=1;; esac
 if [ $SKIP_NOTARIZE = 1 ]; then NOTARIZE=0; fi
@@ -104,7 +127,7 @@ if [ $SKIP_ANDROID = 0 ]; then
   echo "apk: $OUT/RemoteDisplay-$VER-android-arm64.apk"
 fi
 
-# 2) macOS client (signed by build-sign.sh with the personal-team identity, hardened runtime)
+# 2) macOS client (signed by build-sign.sh with the team's identity, hardened runtime)
 if [ $SKIP_CLIENT = 0 ]; then
   ( cd "$ROOT/client" && SIGN_ID="$SIGN_ID" bash ./build-sign.sh )
   CLIENT_APP="$ROOT/client/build/macos/Build/Products/Release/RemoteDisplay.app"
@@ -114,11 +137,11 @@ if [ $SKIP_CLIENT = 0 ]; then
   make_dmg "$STAGED" "$OUT/RemoteDisplay-$VER-macos-client.dmg" "Remote Display"
 fi
 
-# 3) macOS Server (stable personal-team signing; the identity lives in the dedicated
+# 3) macOS Server (stable signing by the team; the identity lives in the dedicated
 #    signing keychain, so no keychain prompt)
 if [ $SKIP_SERVER = 0 ]; then
   ENGINE_BIN="${ENGINE_BIN:-$ROOT/engine/rustdesk/target/release/rustdesk}"
-  ( cd "$ROOT/server-mac" && make sign ENGINE_BIN="$ENGINE_BIN" ${SIGN_ID:+SIGN_ID="$SIGN_ID"} \
+  ( cd "$ROOT/server-mac" && make sign ENGINE_BIN="$ENGINE_BIN" TEAM_ID="$TEAM_ID" ${SIGN_ID:+SIGN_ID="$SIGN_ID"} \
       ${RD_SERVER_PROFILE:+APP_PROFILE="$RD_SERVER_PROFILE"} ${RD_CAMERA_PROFILE:+EXT_PROFILE="$RD_CAMERA_PROFILE"} )
   notarize_app "$ROOT/server-mac/.build/Remote Display Server.app"
   make_dmg "$ROOT/server-mac/.build/Remote Display Server.app" "$OUT/RemoteDisplay-Server-$VER-macos.dmg" "Remote Display Server"
@@ -137,14 +160,29 @@ fi
 
 echo "OK -> $OUT"; ls -la "$OUT" | grep -E "RemoteDisplay-"
 
-# 5) Upload to GitHub Releases (the Mac already has gh authenticated as SamuelRioTz).
+# 5) Upload to GitHub Releases in $RELEASE_REPO (gh authenticated as an account that can publish there).
 if [ "$UPLOAD" = 1 ]; then
   TAG="v$VER"
-  if ! gh release view "$TAG" >/dev/null 2>&1; then
-    gh release create "$TAG" --title "Remote Display $VER" --notes "Build $VER."
+  # The release's source archives come from its tag, so the tag goes on the commit these files
+  # were built from; without --target GitHub tags the default branch's head (AGPL: the source
+  # offered has to match the binaries). The commit has to be on GitHub already.
+  SHA="$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$ROOT" branch -r --contains "$SHA" | grep -q . \
+    || { echo "ERROR: $SHA isn't pushed; push it, then run with --upload again"; exit 1; }
+  [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] \
+    || echo "WARNING: uncommitted changes: these files may not match $SHA"
+  # A tag that already names another commit (a fork inherits the original's v<ver> tags) would
+  # put these files beside someone else's source: bump the version instead.
+  # (For a missing tag gh prints an error body, not a commit: keep only a commit id.)
+  TAG_SHA="$(gh api "repos/$RELEASE_REPO/commits/$TAG" --jq .sha 2>/dev/null | grep -E '^[0-9a-f]{40}$' || true)"
+  if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$SHA" ]; then
+    echo "ERROR: $TAG in $RELEASE_REPO is commit $TAG_SHA, not $SHA; bump the version"; exit 1
+  fi
+  if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+    gh release create "$TAG" --repo "$RELEASE_REPO" --target "$SHA" --title "Remote Display $VER" --notes "Build $VER."
   fi
   # Upload only THIS version's artifacts (don't overwrite Windows's if they're already there).
-  FILES=("$OUT"/RemoteDisplay-*"$VER"*)
-  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" --clobber
+  FILES=("$OUT"/RemoteDisplay-*"$VER"-*)   # "-*": 1.0.16-paq.1 leaves 1.0.16-paq.10's files out
+  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" --repo "$RELEASE_REPO" --clobber
   echo "uploaded to GitHub Releases ($TAG)"
 fi
