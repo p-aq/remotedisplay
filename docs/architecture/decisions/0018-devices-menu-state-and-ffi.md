@@ -91,6 +91,13 @@ from outside.
   cases and on touch devices. Its tooltip says what goes where, *"Sending your camera
   and microphone to Mac-mini"* (`sendingTooltip` in `devices.dart`; UX audit of
   2026-11-21, item 3).
+- **Since #97** macOS's camera and microphone prompts no longer freeze the session
+  window. A prompt takes the app's focus without covering the window. The window's own
+  Flutter engine had taken the app for hidden from the start, so it reported `hidden`,
+  and Flutter stopped drawing the window from then on: the menu stayed on screen as it
+  was before the tap, although the camera came on. `syncAppState` in the client's
+  `MainFlutterWindow.swift` tells each new window's engine the app's real state
+  ([test](../../tests/window-lifecycle/README.md)).
 - A camera plugged in while the menu is open shows up the next time it opens. Unplugging
   the camera being sent isn't handled yet: capture doesn't watch for
   `AVCaptureDeviceWasDisconnectedNotification`, so the forward isn't told, and the case

@@ -80,6 +80,7 @@ class MainFlutterWindow: NSWindow {
             WakelockPlusMacosPlugin.register(with: controller.registrar(forPlugin: "WakelockPlusMacosPlugin"))
             WindowSizePlugin.register(with: controller.registrar(forPlugin: "WindowSizePlugin"))
             TextureRgbaRendererPlugin.register(with: controller.registrar(forPlugin: "TextureRgbaRendererPlugin"))
+            MainFlutterWindow.syncAppState(controller.engine)
         }
 
         super.awakeFromNib()
@@ -94,6 +95,25 @@ class MainFlutterWindow: NSWindow {
     override public func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
         super.order(place, relativeTo: otherWin)
         hiddenWindowAtLaunch()
+    }
+
+    /// remotedisplay: tells a session window's new engine whether the app is on screen
+    /// and active (#97). Flutter 3.24's engine starts out taking the app for hidden, and
+    /// learns otherwise only when the app's occlusion changes, which a window opened while
+    /// the app is on screen never sees. So the first time the app loses focus without
+    /// being covered, as at macOS's camera or microphone prompt, that engine reports
+    /// `hidden`, and Dart stops drawing the window. Becoming active again reports `hidden`
+    /// too, so it stays that way: the Devices menu stayed on screen as it was before the
+    /// tap. Later Flutter versions resume on becoming active (flutter/flutter#188772).
+    /// The engine isn't running yet here, so it logs that it couldn't send these two
+    /// states; it keeps them for the next change of focus.
+    static func syncAppState(_ engine: FlutterAppLifecycleDelegate) {
+        engine.handleDidChangeOcclusionState?(
+            Notification(name: NSApplication.didChangeOcclusionStateNotification, object: NSApp))
+        if NSApp.isActive {
+            engine.handleWillBecomeActive?(
+                Notification(name: NSApplication.willBecomeActiveNotification, object: NSApp))
+        }
     }
 
     /// remotedisplay: the probe answering the home, while one runs. Each check
