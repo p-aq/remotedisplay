@@ -40,7 +40,7 @@ struct MainWindowView: View {
                         .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("Remote Display Server").font(.system(size: 17, weight: .semibold))
+                        Text("Remote Display MC Server").font(.system(size: 17, weight: .semibold))
                         Text(c.versionLabel).font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 6) {
@@ -68,7 +68,7 @@ struct MainWindowView: View {
                 Label(problem, systemImage: "exclamationmark.octagon.fill")
                     .font(.system(size: 12.5)).foregroundStyle(.red)
             } else if c.translocated {
-                Label("Running from a temporary location. Move Remote Display Server to the Applications folder with the Finder and reopen it, or the service will not start after a restart.",
+                Label("Running from a temporary location. Move Remote Display MC Server to the Applications folder with the Finder and reopen it, or the service will not start after a restart.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5)).foregroundStyle(.orange)
             }
@@ -103,7 +103,7 @@ struct MainWindowView: View {
             }
         } footer: {
             if !c.screenOK || !c.accessibilityOK {
-                Text("Grant… asks macOS; choose “Open System Settings” in its dialog and turn on Remote Display Server. If no dialog appears, click Grant… again to open the Settings panel. Once it's granted, the engine restarts: anyone connected drops for a moment and reconnects.")
+                Text("Grant… asks macOS; choose “Open System Settings” in its dialog and turn on Remote Display MC Server. If no dialog appears, click Grant… again to open the Settings panel. Once it's granted, the engine restarts: anyone connected drops for a moment and reconnects.")
             }
         }
     }
@@ -116,7 +116,7 @@ struct MainWindowView: View {
         let row: (detail: String, cta: String?, action: () -> Void) = switch c.cameraState {
         case .notBundled: ("Not available in this build", nil, {})
         case .notInApplications:
-            ("Move Remote Display Server to the Applications folder to install it", nil, {})
+            ("Move Remote Display MC Server to the Applications folder to install it", nil, {})
         case .notInstalled: ("Lets a controller's camera appear here as Remote Display Camera",
                              "Install…", { c.installCamera() })
         case .working: ("Waiting for macOS…", nil, {})
@@ -236,7 +236,7 @@ struct MainWindowView: View {
             Text("Connect from another device")
         } footer: {
             if c.localNetworkOK == false {
-                Text("Allow… opens System Settings → Privacy & Security → Local Network; turn Remote Display Server on. Until then, connect by typing the address above.")
+                Text("Allow… opens System Settings → Privacy & Security → Local Network; turn Remote Display MC Server on. Until then, connect by typing the address above.")
             } else {
                 Text("Direct connection only — no relay or account. Clients on the same network discover this Mac automatically; otherwise enter the address above.")
             }
@@ -372,18 +372,18 @@ struct MainWindowView: View {
 
     private var aboutSection: some View {
         Section("About") {
-            HStack { Text("Version"); Spacer(); Text("Remote Display Server \(c.versionLabel)").foregroundStyle(.secondary) }
+            HStack { Text("Version"); Spacer(); Text("Remote Display MC Server \(c.versionLabel)").foregroundStyle(.secondary) }
             HStack { Text("Engine"); Spacer(); Text("RustDesk \(c.engineVersion)").foregroundStyle(.secondary) }
             HStack {
                 Text("License")
                 Spacer()
-                Text("AGPL-3.0 · based on RustDesk").foregroundStyle(.secondary)
+                Text("AGPL-3.0 · built on RustDesk").foregroundStyle(.secondary)
             }
-            // AGPL-3.0 §5(a): a modified version says so, with a date.
+            // AGPL-3.0 §5(a): a modified version says so, with a date (decision 0036).
             HStack {
                 Text("Modified")
                 Spacer()
-                Text("A modified Remote Display (p-aq), since October 2026").foregroundStyle(.secondary)
+                Text("An independent fork of Remote Display (p-aq), since October 2026").foregroundStyle(.secondary)
             }
             // This version's source, not the original's (AGPL-3.0 §6 for the host's own user;
             // controller users get it from the controller's About, #92).
@@ -394,16 +394,18 @@ struct MainWindowView: View {
                      destination: URL(string: "https://github.com/p-aq/remotedisplay")!)
                     .controlSize(.small)
             }
+            // Questions and bugs go to this fork, not to the original project (#90).
             HStack {
-                Text("Website")
+                Text("Issues")
                 Spacer()
-                Link("remotedisplay.app", destination: URL(string: "https://remotedisplay.app")!)
+                Link("github.com/p-aq/remotedisplay/issues",
+                     destination: URL(string: "https://github.com/p-aq/remotedisplay/issues")!)
                     .controlSize(.small)
             }
             HStack {
-                Text("Contact")
+                Text("Original project")
                 Spacer()
-                Link("info@remotedisplay.app", destination: URL(string: "mailto:info@remotedisplay.app")!)
+                Link("Remote Display", destination: URL(string: "https://remotedisplay.app")!)
                     .controlSize(.small)
             }
             HStack {

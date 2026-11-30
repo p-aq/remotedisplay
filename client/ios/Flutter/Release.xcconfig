@@ -1,2 +1,4 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
+// The signing team, from the ignored Signing.xcconfig (tools/build-ios.sh writes it).
+#include? "Signing.xcconfig"

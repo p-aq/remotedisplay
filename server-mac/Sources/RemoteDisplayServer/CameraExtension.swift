@@ -9,7 +9,7 @@ import SystemExtensions
 /// asks once per launch (spec, Packaging › Updates). First written as the Phase 0
 /// harness's container app (docs/tests/camera-extension/harness/ContainerApp/).
 final class CameraExtension: NSObject, OSSystemExtensionRequestDelegate {
-    static let identifier = "app.remotedisplay.server.camera"
+    static let identifier = "io.github.p-aq.rdmc.server.camera"
 
     enum State: Equatable {
         /// Left out of this build: it had no provisioning profiles.
@@ -76,26 +76,26 @@ final class CameraExtension: NSObject, OSSystemExtensionRequestDelegate {
         }
         // The app asks for an update by itself, once a launch: reopening it asks again.
         let again = action == .update
-            ? "Quit and reopen Remote Display Server to try again" : "Try again"
+            ? "Quit and reopen Remote Display MC Server to try again" : "Try again"
         let general = action == .update
-            ? "macOS couldn't update Remote Display Camera. Quit and reopen Remote Display Server to try again, or restart this Mac."
+            ? "macOS couldn't update Remote Display Camera. Quit and reopen Remote Display MC Server to try again, or restart this Mac."
             : "macOS couldn't \(verb) Remote Display Camera. Restart this Mac and try again."
         let e = error as NSError
         guard e.domain == OSSystemExtensionError.errorDomain,
               let code = OSSystemExtensionError.Code(rawValue: e.code) else { return general }
         switch code {
         case .missingEntitlement:
-            return "This copy of Remote Display Server isn't allowed to \(verb) Remote Display Camera. Download the app again."
+            return "This copy of Remote Display MC Server isn't allowed to \(verb) Remote Display Camera. Download the app again."
         case .unsupportedParentBundleLocation:
-            return "Move Remote Display Server to the Applications folder, open it from there and try again."
+            return "Move Remote Display MC Server to the Applications folder, open it from there and try again."
         case .extensionNotFound where action == .remove:
             return "macOS has no Remote Display Camera to remove."
         case .extensionNotFound:
-            return "Remote Display Camera is missing from this copy of the app. Download Remote Display Server again."
+            return "Remote Display Camera is missing from this copy of the app. Download Remote Display MC Server again."
         case .codeSignatureInvalid:
-            return "This copy of Remote Display Server is damaged. Download the app again."
+            return "This copy of Remote Display MC Server is damaged. Download the app again."
         case .validationFailed:
-            return "macOS couldn't verify Remote Display Camera. Download Remote Display Server again."
+            return "macOS couldn't verify Remote Display Camera. Download Remote Display MC Server again."
         case .forbiddenBySystemPolicy:
             return "This Mac's settings don't allow Remote Display Camera. If an organization manages this Mac, ask its administrator."
         case .requestCanceled:

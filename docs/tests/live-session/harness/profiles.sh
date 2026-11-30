@@ -1,5 +1,5 @@
 #!/bin/bash
-# Remote Display live-session test (../README.md), on the build Mac before a build with
+# Remote Display MC live-session test (../README.md), on the build Mac before a build with
 # Remote Display Camera: checks the two provisioning profiles from the developer portal
 # against what server-mac/Makefile signs (decision 0019). macOS only refuses a wrong
 # profile once the app launches or the extension activates, on the host.
@@ -70,8 +70,8 @@ check() {
   fi
   # macOS doesn't require a team-prefixed app group to be in the profile, but a profile
   # whose App ID has App Groups on lists TEAM_ID.* (Apple DTS, forum thread 721701).
-  if get Entitlements:com.apple.security.application-groups | grep -q -x -e " *$TEAM\.\*" -e " *$TEAM\.app\.remotedisplay\.server"; then
-    pass "app group $TEAM.app.remotedisplay.server"
+  if get Entitlements:com.apple.security.application-groups | grep -q -x -e " *$TEAM\.\*" -e " *$TEAM\.io\.github\.p-aq\.rdmc\.server"; then
+    pass "app group $TEAM.io.github.p-aq.rdmc.server"
   else
     warn "doesn't list $TEAM.* as an app group: turn on App Groups for the App ID"
   fi
@@ -93,8 +93,8 @@ check() {
   else fail "doesn't include the certificate of $SIGN_ID: regenerate it with that one, or set SIGN_ID"; fi
 }
 
-check "$APP_PROFILE" app.remotedisplay.server 1
-check "$EXT_PROFILE" app.remotedisplay.server.camera 0
+check "$APP_PROFILE" io.github.p-aq.rdmc.server 1
+check "$EXT_PROFILE" io.github.p-aq.rdmc.server.camera 0
 if [ "$fails" = 0 ]; then
   echo "PASS. Build with:"
   echo "  make -C \"$REPO/server-mac\" sign ENGINE_BIN=\"$REPO/engine/rustdesk/target/release/rustdesk\" \\"

@@ -61,7 +61,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     let mut _is_flutter_invoke_new_connection = false;
     // remotedisplay: CLIENTS start up with REMOTEDISPLAY_NO_SERVER=1 (set by
     // their native runner before core_main) — never becoming a host: the
-    // only server is Remote Display Server (remotedisplayd). Equivalent to launching with
+    // only server is Remote Display MC Server (rdmcd). Equivalent to launching with
     // the --no-server flag, which the user can't guarantee on every launch.
     let mut no_server = std::env::var("REMOTEDISPLAY_NO_SERVER").map_or(false, |v| v == "1");
     let mut arg_exe = Default::default();
@@ -425,7 +425,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     let scr = crate::platform::is_can_screen_recording(false);
                     let home = std::env::var("HOME").unwrap_or_default();
                     let path = format!(
-                        "{}/Library/Application Support/remotedisplay-perms.json",
+                        "{}/Library/Application Support/rdmc-perms.json",
                         home
                     );
                     // Write atomically (temp + rename) so the Swift UI, which reads
@@ -446,7 +446,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     // remotedisplay: who is sending a camera or microphone, in its own
                     // file, for the app's menu and badge (decision 0009).
                     let path = format!(
-                        "{}/Library/Application Support/remotedisplay-forwarding.json",
+                        "{}/Library/Application Support/rdmc-forwarding.json",
                         home
                     );
                     let tmp = format!("{}.tmp", path);
@@ -457,7 +457,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                     // remotedisplay: who is connected, by name, for the app's Active
                     // sessions and menu (decision 0009).
                     let path = format!(
-                        "{}/Library/Application Support/remotedisplay-sessions.json",
+                        "{}/Library/Application Support/rdmc-sessions.json",
                         home
                     );
                     let tmp = format!("{}.tmp", path);

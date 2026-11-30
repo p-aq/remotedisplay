@@ -9,7 +9,7 @@ import Foundation
 final class MicrophoneDriver {
     static let bundleName = "RemoteDisplayMicrophone.driver"
     /// The driver's signing identifier (server-mac/Makefile, DRIVER_ID).
-    static let signingIdentifier = "app.remotedisplay.server.mic"
+    static let signingIdentifier = "io.github.p-aq.rdmc.server.mic"
     static let installedPath = "/Library/Audio/Plug-Ins/HAL/" + bundleName
     static let bundledPath = Bundle.main.bundlePath + "/Contents/Library/Audio/Plug-Ins/HAL/" + bundleName
 
@@ -88,14 +88,14 @@ final class MicrophoneDriver {
     /// any installed copy, then restarts coreaudiod the way BlackHole's own installer does.
     static let installScript = """
     on run {command}
-      do shell script command with prompt "Remote Display Server wants to install Remote Display Microphone. This Mac's sound stops for a moment." with administrator privileges
+      do shell script command with prompt "Remote Display MC Server wants to install Remote Display Microphone. This Mac's sound stops for a moment." with administrator privileges
     end run
     """
 
     static let removeScript = """
     on run {destination}
       set sh to "rm -rf " & quoted form of destination & " && (killall coreaudiod || true)"
-      do shell script sh with prompt "Remote Display Server wants to remove Remote Display Microphone. This Mac's sound stops for a moment." with administrator privileges
+      do shell script sh with prompt "Remote Display MC Server wants to remove Remote Display Microphone. This Mac's sound stops for a moment." with administrator privileges
     end run
     """
 }

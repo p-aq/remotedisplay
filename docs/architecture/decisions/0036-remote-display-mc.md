@@ -1,7 +1,8 @@
 # 0036. The fork is Remote Display MC, with identifiers of its own
 
 - **Status:** Accepted, 2026-11-28 (Paolo): the name Remote Display MC, identifiers that don't
-  overlap with the original's, and the protocol unchanged. To be built after the open PRs merge.
+  overlap with the original's, and the protocol unchanged. Built 2026-11-30 (PR #96), after the
+  open PRs merged; see *As built*.
 - **Original design:** Outside the spec. Departs from what the fork inherited: the original
   project's name, its `app.remotedisplay.*` identifiers (its domain, `remotedisplay.app`,
   reversed) and its links.
@@ -79,3 +80,52 @@ changing them now costs only the fork's own test installs.
 - **A test round at the Macs follows:** fresh installs on both Macs, and the original's 1.0.16
   installed next to the fork, to show the two no longer clash. The same round can try the
   older-peers case.
+
+## As built (2026-11-30)
+
+The table above is built as it stands. Where it left a choice open:
+
+- **The link scheme needs an engine hook.** The engine makes its scheme from its name, which
+  would give `remotedisplaymc://`. `get_uri_prefix` in `src/common.rs` returns `rdmc://`
+  instead (`HOOKS.md` E17), and the controllers register `rdmc` on macOS, iOS, Android and in
+  the Windows installer.
+- **What the engine's name `RemoteDisplayMC` moves:** its settings
+  (`~/Library/Preferences/RemoteDisplayMC/RemoteDisplayMC.toml` and `RemoteDisplayMC2.toml`,
+  `%APPDATA%\RemoteDisplayMC` on Windows), its log (`~/Library/Logs/RemoteDisplayMC`) and its
+  IPC sockets (`/tmp/RemoteDisplayMC-<uid>`). The server app's own log moves to
+  `~/Library/Logs/RemoteDisplayMCServer`, and the template configurations in `tools/` are
+  `RemoteDisplayMC2.toml`.
+- **The controller's files:** `RemoteDisplayMC.app` on macOS, as the original's is
+  `RemoteDisplay.app`; on Windows `rdmc.exe` in *Remote Display MC*, installed with a new
+  `AppId` and publisher p-aq.
+- **No team in the repository.** `server-mac/team-id.sh` no longer falls back to the original's
+  team: without `RD_TEAM_ID` (the environment or the private `signing.env`) the Mac builds are
+  signed ad hoc. The iOS project includes `client/ios/Flutter/Signing.xcconfig`, which git
+  ignores and `tools/build-ios.sh` writes from the same team.
+- **About** in both apps says *An independent fork of Remote Display (p-aq)*, links this
+  version's source and this fork's issues, and links the original project as such. The
+  original's contact address is gone from the apps, the README, `SECURITY.md` and the website
+  (#90): questions and reports go to this fork. The website's repository and download links
+  name this fork and its `RDMC-…` files, and it no longer claims the original's domain as
+  its address.
+- **The Devices menu** offers *Install Remote Display MC Server on <host>* for a Mac host
+  without forwarding, which is now the original's server or an old build.
+
+Left as they are, beyond the ones above:
+
+- The driver's file, `RemoteDisplayMicrophone.driver`, and its manufacturer *Remote Display*,
+  with its device names: the original has no driver, and the engine and the server app find
+  their devices by those names.
+- Names that never leave the apps: the `remotedisplay/*` method channels, the
+  `remotedisplay-*` local options, `REMOTEDISPLAY_NO_SERVER`, and the Swift target and
+  executable `RemoteDisplayServer` (processes are told apart by path, and the engine is now
+  `rdmcd`). The private `~/.config/remotedisplay/signing.env` keeps its place.
+- The `remotedisplay:` marker for hooks in the code. It names the repository, which stays, and
+  it marks the original's hooks as well as the fork's; `HOOKS.md` and `engine/SYNC.md` rely
+  on it.
+- Earlier decisions and test records keep the names they had then, and so do the Phase 0
+  harnesses under `docs/tests/`, which are records too. The harnesses for the next rounds,
+  `docs/tests/live-session/harness/` and the VM's `redeploy-server.sh`, use the new ones.
+
+Both servers listen on the same ports, so only one of them serves at a time on a Mac;
+`host.sh before` stops while port 21118 is taken.

@@ -1,32 +1,33 @@
 #!/bin/bash
-# Remote Display live-session test (../README.md), on the Mac that controls, when it isn't
+# Remote Display MC live-session test (../README.md), on the Mac that controls, when it isn't
 # the Mac the client was built on. AirDrop it in one folder with the client
-# (client/build/macos/Build/Products/Release/RemoteDisplay.app), then run from Terminal
+# (client/build/macos/Build/Products/Release/RemoteDisplayMC.app), then run from Terminal
 # there:
 #
 #   bash controller.sh before   notes what's on this Mac, then moves the app to /Applications
 #   bash controller.sh after    removes only what the test added, and shows what differs
 #
 # It stops at "before" if the client is already here, so it never deletes anything the
-# test didn't add: "before" leaves installed.txt beside this script once the app is in
-# place, "after" removes only with that file there, and deletes it when nothing of the
+# test didn't add. The original Remote Display's client can stay: its files have other
+# names (decision 0036). "before" leaves installed.txt beside this script once the app is
+# in place, "after" removes only with that file there, and deletes it when nothing of the
 # test is left.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 MARK="$DIR/installed.txt"
-APP="/Applications/RemoteDisplay.app"
-ID=app.remotedisplay.client
+APP="/Applications/RemoteDisplayMC.app"
+ID=io.github.p-aq.rdmc.client
 OURS=(
   "$APP"
-  "$HOME/Library/Preferences/RemoteDisplay"
+  "$HOME/Library/Preferences/RemoteDisplayMC"
   "$HOME/Library/Preferences/$ID.plist"
-  "$HOME/Library/Logs/RemoteDisplay"
+  "$HOME/Library/Logs/RemoteDisplayMC"
   "$HOME/Library/Application Support/$ID"
   "$HOME/Library/Saved Application State/$ID.savedState"
   "$HOME/Library/Caches/$ID"
   "$HOME/Library/HTTPStorages/$ID"
   "$HOME/Library/HTTPStorages/$ID.binarycookies"
-  "/tmp/RemoteDisplay-$(id -u)"
+  "/tmp/RemoteDisplayMC-$(id -u)"
 )
 
 snapshot() {
@@ -53,15 +54,15 @@ before)
     echo "Stopped: this folder's test is still installed. \"bash controller.sh after\" removes it."
     exit 1
   elif [ "$found" = 1 ]; then
-    echo "Stopped: Remote Display was already on this Mac. Tell Claude what's listed above."
+    echo "Stopped: Remote Display MC was already on this Mac. Tell Claude what's listed above."
     exit 1
   fi
   snapshot > "$DIR/before.txt"
-  mv "$DIR/RemoteDisplay.app" /Applications/ || exit 1
+  mv "$DIR/RemoteDisplayMC.app" /Applications/ || exit 1
   # AirDrop quarantines the app; this build isn't notarized, so Gatekeeper would block it.
   xattr -dr com.apple.quarantine "$APP"
   date > "$MARK"
-  echo "Saved what was here in $DIR/before.txt and moved RemoteDisplay to /Applications."
+  echo "Saved what was here in $DIR/before.txt and moved RemoteDisplayMC to /Applications."
   echo "Open it from Applications, or with the test card as a camera:"
   echo "  open \"$APP\" --args --camera-test-pattern"
   ;;
@@ -85,7 +86,7 @@ after)
   echo "== What differs from before (nothing below this line means all clean):"
   diff "$DIR/before.txt" "$DIR/after.txt"
   echo "== Check by hand in System Settings > Privacy & Security: Camera and Microphone"
-  echo "   should no longer list RemoteDisplay. Local Network may keep an entry; macOS has"
+  echo "   should no longer list RemoteDisplayMC. Local Network may keep an entry; macOS has"
   echo "   no reset for it."
   if [ "$left" = 1 ]; then
     echo "== Something above is still here. Run \"bash controller.sh after\" again."

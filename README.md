@@ -1,31 +1,38 @@
 <p align="center">
-  <img src="tools/branding/out/master-macos-1024.png" width="112" alt="Remote Display">
+  <img src="tools/branding/out/master-macos-1024.png" width="112" alt="Remote Display MC">
 </p>
 
-<h1 align="center">Remote Display</h1>
+<h1 align="center">Remote Display MC</h1>
 
 <p align="center">
-  Remote desktop for your Mac from Windows, iPad or another Mac — <b>direct, discovered, no accounts</b>.
+  Remote desktop for your Mac from Windows, iPad or another Mac — <b>direct, discovered, no accounts</b>,
+  and your camera and microphone on the Mac you control.
 </p>
 
 <p align="center"><sub>
-  This repository is a modified version of Remote Display, changed since 23 October 2026 by the
-  p-aq/remotedisplay fork (camera and microphone forwarding); see <a href="NOTICE.md">NOTICE.md</a>.
+  Remote Display MC ("MC" for mic and camera) is an independent fork of
+  <a href="https://remotedisplay.app">Remote Display</a>, changed since 23 October 2026 by
+  p-aq/remotedisplay (camera and microphone forwarding); see <a href="NOTICE.md">NOTICE.md</a>.
+  It is not made or supported by Remote Display's author.
 </sub></p>
 
 <p align="center">
-  <a href="https://remotedisplay.app">remotedisplay.app</a> ·
-  <a href="https://github.com/SamuelRioTz/remotedisplay/releases/latest">Downloads</a> ·
+  <a href="https://github.com/p-aq/remotedisplay/releases/latest">Downloads</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="LICENSE">AGPL-3.0</a>
 </p>
 
 ---
 
-Remote Display is a self-hosted remote desktop for macOS hosts, built on the
-[RustDesk](https://github.com/rustdesk/rustdesk) engine (AGPL-3.0). It started as a
-fork to control a Mac Studio from a Windows PC over Tailscale without signing up
-anywhere: a direct connection with a password, machines discovered on the LAN, and the
+Remote Display MC is a self-hosted remote desktop for macOS hosts, built on the
+[RustDesk](https://github.com/rustdesk/rustdesk) engine (AGPL-3.0). It adds camera and
+microphone forwarding to [Remote Display](https://remotedisplay.app): a Mac controller's
+camera and microphone show up on the Mac it controls as *Remote Display Camera* and
+*Remote Display Microphone*, for calls and dictation there. It installs beside the original
+Remote Display under its own name and identifiers, and talks the same protocol.
+
+Remote Display itself started as a fork to control a Mac Studio from a Windows PC over
+Tailscale without signing up anywhere: a direct connection with a password, machines discovered on the LAN, and the
 same Mac reachable from outside. It shows the Mac's displays as they are; the monitors
 themselves are the Mac's business (add virtual ones with
 [SimpleDisplay](https://github.com/SamuelRioTz/SimpleDisplay) if you want them).
@@ -35,7 +42,7 @@ themselves are the Mac's business (add virtual ones with
 - **Any display, any window.** Pick which of the Mac's displays you see, open each one
   in its own window, or show them all at once (desktop clients).
 - **Works with SimpleDisplay.** Want a monitor the size of your window? Add a virtual
-  display on the Mac with SimpleDisplay or macOS itself; Remote Display shows it like any
+  display on the Mac with SimpleDisplay or macOS itself; Remote Display MC shows it like any
   other display and never changes the Mac's configuration.
 - **Finds your Mac, at home and away.** Computers on your LAN show up by themselves, and
   the Mac tells clients its Tailscale address, so it stays reachable from other networks.
@@ -49,17 +56,18 @@ themselves are the Mac's business (add virtual ones with
 
 ## Downloads
 
-Binaries are on the [Releases](https://github.com/SamuelRioTz/remotedisplay/releases)
-page: Windows installer and portable zip, macOS client and server DMGs, Android APK,
-iOS IPA (development signing for now).
+Binaries are on this fork's [Releases](https://github.com/p-aq/remotedisplay/releases)
+page, named `RDMC-…`: Windows installer and portable zip, macOS client and server DMGs,
+Android APK, iOS IPA (development signing for now). The original Remote Display's releases
+are on its own site.
 
-The macOS builds are Apple silicon only for now (the engine is not built for Intel).
-Since 1.0.4 the client and server DMGs are signed with a Developer ID certificate and
-notarized by Apple, so macOS opens them without Gatekeeper warnings.
+The macOS builds are Apple silicon only for now (the engine is not built for Intel). The
+client and server DMGs are signed with a Developer ID certificate and notarized by Apple,
+so macOS opens them without Gatekeeper warnings.
 
 ## Quick start
 
-1. On the Mac, install **Remote Display Server** from the DMG, open it, turn the service
+1. On the Mac, install **Remote Display MC Server** from the DMG, open it, turn the service
    on, grant Screen Recording and Accessibility, and set a password.
 2. On the client, tap the Mac in *Your computers* (or connect to its IP, port `21118`, with
    that password). Machines on the same LAN are discovered automatically, and the server
@@ -75,7 +83,7 @@ notarized by Apple, so macOS opens them without Gatekeeper warnings.
 ## How it works
 
 - `server-mac/` — the macOS menu-bar server (SwiftUI) bundling the engine as
-  `remotedisplayd`, a per-user service. It shows the Mac's displays as macOS reports
+  `rdmcd`, a per-user service. It shows the Mac's displays as macOS reports
   them (physical ones and any virtual display added with SimpleDisplay) and ignores the
   reconfiguration noise a hardware mirror produces, so a mirrored display no longer
   restarts the video every second.
@@ -88,15 +96,16 @@ notarized by Apple, so macOS opens them without Gatekeeper warnings.
   quirks we hit (mirror sets, per-process display lists, capture streams going silent),
   including the virtual display backend this project shipped up to 1.0.8 and then
   handed back to SimpleDisplay.
-- `website/` — the landing page for [remotedisplay.app](https://remotedisplay.app):
-  static HTML with EN/ES/DE strings in `website/l10n/`.
+- `website/` — a landing page, from the original's
+  [remotedisplay.app](https://remotedisplay.app): static HTML with EN/ES/DE strings in
+  `website/l10n/`.
 
 Build recipes: [`tools/README.md`](tools/README.md) (Windows and Mac),
 [`release/README.md`](release/README.md) (how the release artifacts are produced).
 
 ## Known limitations
 
-- Remote Display does not create virtual monitors or change the Mac's display
+- Remote Display MC does not create virtual monitors or change the Mac's display
   configuration; use SimpleDisplay or macOS for that.
 - "All displays" is available on the desktop clients (Windows, macOS); the iPad shows one
   display at a time, plus one on an external monitor.
@@ -104,18 +113,19 @@ Build recipes: [`tools/README.md`](tools/README.md) (Windows and Mac),
 
 ## Contact
 
-Questions, feedback or anything else: **info@remotedisplay.app**. Bugs and feature
-requests are best reported as [GitHub issues](https://github.com/SamuelRioTz/remotedisplay/issues).
-For security problems please email instead of opening a public issue (see
-[`SECURITY.md`](SECURITY.md)).
+Questions, feedback, bugs and feature requests: this fork's
+[GitHub issues](https://github.com/p-aq/remotedisplay/issues). Please don't send them to
+the original Remote Display's author: this fork isn't theirs. For security problems, report
+privately instead of opening a public issue (see [`SECURITY.md`](SECURITY.md)).
 
 ## Support
 
-Remote Display is free and open source. If it saves you time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/samuelriotz). It helps cover the Apple developer account and the machines used for testing.
+Remote Display MC is free and open source. The original Remote Display's author takes
+support on [Ko-fi](https://ko-fi.com/samuelriotz).
 
 ## License
 
-Remote Display is free software under the **GNU Affero General Public License v3.0**
+Remote Display MC is free software under the **GNU Affero General Public License v3.0**
 (see [`LICENSE`](LICENSE)). It contains a modified copy of
 [RustDesk](https://github.com/rustdesk/rustdesk) (© RustDesk contributors, AGPL-3.0);
 see [`NOTICE.md`](NOTICE.md). RustDesk is a trademark of its owners; this project is not

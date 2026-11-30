@@ -6,7 +6,7 @@ List<int> hex(String s) => [
     ];
 
 void main() {
-  // The first frame of Remote Display Server 1.0.14 on a direct connection,
+  // The first frame of Remote Display MC Server 1.0.14 on a direct connection,
   // captured on 2026-10-07 (45 bytes: 1-byte header, Message.hash{salt, challenge}).
   const captured =
       'b04a2a0a20337279713775646d697a7279713962336d736e787769326e7433656b70773237120633747a7a7071';

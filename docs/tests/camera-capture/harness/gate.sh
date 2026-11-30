@@ -22,4 +22,4 @@ make --no-print-directory forwards
 
 echo "== Cleaning up: revoking the grant and deleting build/ and the frames"
 make --no-print-directory clean
-test ! -e ~/Library/Preferences/RemoteDisplay && echo "   ok: no engine config in the real home folder"
+test ! -e ~/Library/Preferences/RemoteDisplayMC && echo "   ok: no engine config in the real home folder"

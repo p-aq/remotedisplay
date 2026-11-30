@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "Samuel Rioja" "\0"
-            VALUE "FileDescription", "Remote Display" "\0"
+            VALUE "FileDescription", "Remote Display MC" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "remotedisplay" "\0"
-            VALUE "LegalCopyright", "Remote Display - based on RustDesk (AGPL-3.0)" "\0"
-            VALUE "OriginalFilename", "remotedisplay.exe" "\0"
-            VALUE "ProductName", "Remote Display" "\0"
+            VALUE "InternalName", "rdmc" "\0"
+            VALUE "LegalCopyright", "Remote Display MC - an independent fork of Remote Display, built on RustDesk (AGPL-3.0)" "\0"
+            VALUE "OriginalFilename", "rdmc.exe" "\0"
+            VALUE "ProductName", "Remote Display MC" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

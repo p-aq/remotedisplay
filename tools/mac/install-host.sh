@@ -1,8 +1,8 @@
 #!/bin/bash
-# Installs the headless Remote Display host on the Mac (run ON the Mac).
+# Installs the headless Remote Display MC host on the Mac (run ON the Mac).
 # Usage: bash install-host.sh <permanent-password>
 #
-# Headless alternative (no menu bar) to server-mac/'s "Remote Display Server.app".
+# Headless alternative (no menu bar) to server-mac/'s "Remote Display MC Server.app".
 # The two share port 21118 and the IPC socket, so they are MUTUALLY EXCLUSIVE:
 # this script boots out the app before starting to avoid a double bind.
 set -e
@@ -11,8 +11,8 @@ PASS="${1:?Usage: install-host.sh <password>}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # Engine binary. Override with ENGINE_BIN=<path>. Defaults to trying the repo's
 # build (engine/rustdesk) and, failing that, the legacy mirror checkout.
-INSTALL_DIR="$HOME/.local/share/remotedisplay"
-CONF_DIR="$HOME/Library/Preferences/RemoteDisplay"
+INSTALL_DIR="$HOME/.local/share/rdmc"
+CONF_DIR="$HOME/Library/Preferences/RemoteDisplayMC"
 UID_NUM="$(id -u)"
 
 if [ -n "${ENGINE_BIN:-}" ]; then
@@ -30,24 +30,24 @@ cp -f "$BIN_SRC" "$INSTALL_DIR/rustdesk"
 # Sign with a stable identity if one exists (TCC permissions survive rebuilds).
 # Create it once with Keychain Access: a "Code Signing" certificate named RemoteDisplaySign.
 if security find-identity -v -p codesigning 2>/dev/null | grep -q RemoteDisplaySign; then
-    codesign --force --sign RemoteDisplaySign --identifier app.remotedisplay.engine "$INSTALL_DIR/rustdesk"
+    codesign --force --sign RemoteDisplaySign --identifier io.github.p-aq.rdmc.engine "$INSTALL_DIR/rustdesk"
     echo "Binary signed with RemoteDisplaySign"
 else
     echo "WARNING: no RemoteDisplaySign certificate — the TCC permission is invalidated on every rebuild (see README)"
 fi
 
 # Config locked to LAN (before the first launch)
-cp -f "$DIR/RemoteDisplay2.toml" "$CONF_DIR/RemoteDisplay2.toml"
+cp -f "$DIR/RemoteDisplayMC2.toml" "$CONF_DIR/RemoteDisplayMC2.toml"
 
-# Avoid conflicting with "Remote Display Server.app" (same port/IPC socket).
-launchctl bootout "gui/$UID_NUM/app.remotedisplay.server" 2>/dev/null || true
+# Avoid conflicting with "Remote Display MC Server.app" (same port/IPC socket).
+launchctl bootout "gui/$UID_NUM/io.github.p-aq.rdmc.server" 2>/dev/null || true
 
 # LaunchAgent: starts with the session
 # The plist is a template: absolute paths for the real user (portable).
-sed -e "s#__INSTALL_DIR__#$INSTALL_DIR#g" -e "s#__HOME__#$HOME#g" "$DIR/app.remotedisplay.engine.plist" > "$HOME/Library/LaunchAgents/app.remotedisplay.engine.plist"
-launchctl bootout "gui/$UID_NUM/app.remotedisplay.engine" 2>/dev/null || true
-launchctl bootstrap "gui/$UID_NUM" "$HOME/Library/LaunchAgents/app.remotedisplay.engine.plist"
-launchctl kickstart -k "gui/$UID_NUM/app.remotedisplay.engine"
+sed -e "s#__INSTALL_DIR__#$INSTALL_DIR#g" -e "s#__HOME__#$HOME#g" "$DIR/io.github.p-aq.rdmc.engine.plist" > "$HOME/Library/LaunchAgents/io.github.p-aq.rdmc.engine.plist"
+launchctl bootout "gui/$UID_NUM/io.github.p-aq.rdmc.engine" 2>/dev/null || true
+launchctl bootstrap "gui/$UID_NUM" "$HOME/Library/LaunchAgents/io.github.p-aq.rdmc.engine.plist"
+launchctl kickstart -k "gui/$UID_NUM/io.github.p-aq.rdmc.engine"
 
 # Permanent password: the --password flag is blocked by the is_installed()/is_root()
 # gate (the engine doesn't live in /Applications/RustDesk.app).

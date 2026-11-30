@@ -75,20 +75,20 @@ void main() {
       expect(
           hostReason('not-allowed', 'camera',
               hostIsMac: true, host: 'mac-mini'),
-          "Turn on camera sharing in Remote Display Server's Settings on mac-mini");
+          "Turn on camera sharing in Remote Display MC Server's Settings on mac-mini");
       expect(
           stopReason('no-answer', 'camera', hostIsMac: true, host: 'mac-mini'),
           "Mac-mini didn't answer");
       expect(hostReason(null, 'camera', hostIsMac: true, host: 'mac-mini'),
-          'Update Remote Display Server on mac-mini');
+          'Install Remote Display MC Server on mac-mini');
       final fallback = hostName(null);
       expect(
           hostReason('not-allowed', 'camera', hostIsMac: true, host: fallback),
-          "Turn on camera sharing in Remote Display Server's Settings on the computer you're controlling");
+          "Turn on camera sharing in Remote Display MC Server's Settings on the computer you're controlling");
       expect(
           hostReason('not-installed', 'camera',
               hostIsMac: true, host: fallback),
-          "Finish setting up Remote Display Camera in Remote Display Server's Setup on the computer you're controlling");
+          "Finish setting up Remote Display Camera in Remote Display MC Server's Setup on the computer you're controlling");
       // At the start of a sentence, capitalized.
       expect(
           hostReason('something-new', 'camera',
@@ -102,19 +102,19 @@ void main() {
       expect(
           hostReason('not-allowed', 'camera',
               hostIsMac: true, host: 'Mac-mini'),
-          "Turn on camera sharing in Remote Display Server's Settings on Mac-mini");
+          "Turn on camera sharing in Remote Display MC Server's Settings on Mac-mini");
       expect(
           hostReason('not-allowed', 'microphone',
               hostIsMac: true, host: 'Mac-mini'),
-          "Turn on microphone sharing in Remote Display Server's Settings on Mac-mini");
+          "Turn on microphone sharing in Remote Display MC Server's Settings on Mac-mini");
       expect(
           hostReason('not-installed', 'camera',
               hostIsMac: true, host: 'Mac-mini'),
-          "Finish setting up Remote Display Camera in Remote Display Server's Setup on Mac-mini");
+          "Finish setting up Remote Display Camera in Remote Display MC Server's Setup on Mac-mini");
       expect(
           hostReason('not-installed', 'microphone',
               hostIsMac: true, host: 'Mac-mini'),
-          "Finish setting up Remote Display Microphone in Remote Display Server's Setup on Mac-mini");
+          "Finish setting up Remote Display Microphone in Remote Display MC Server's Setup on Mac-mini");
       expect(
           hostReason('not-approved', 'camera',
               hostIsMac: true, host: 'Mac-mini'),
@@ -124,7 +124,7 @@ void main() {
               hostIsMac: true, host: 'Mac-mini'),
           'An admin needs to allow Remote Display Microphone in System Settings on Mac-mini');
       expect(hostReason(null, 'camera', hostIsMac: true, host: 'Mac-mini'),
-          'Update Remote Display Server on Mac-mini');
+          'Install Remote Display MC Server on Mac-mini');
       expect(hostReason(null, 'camera', hostIsMac: false, host: 'Mac-mini'),
           'Only a Mac can receive a camera for now');
       expect(
@@ -208,14 +208,14 @@ void main() {
     test("the host's screen and control, with where to fix them", () {
       expect(screenReason('unavailable', host: 'Mac-mini'), (
         title: "Mac-mini can't share its screen",
-        text: 'Turn on Screen Recording for Remote Display Server on Mac-mini'
+        text: 'Turn on Screen Recording for Remote Display MC Server on Mac-mini'
       ));
       expect(controlReason('unavailable', host: 'Mac-mini'),
-          "Clicks and keys won't reach Mac-mini · turn on Accessibility for Remote Display Server there");
+          "Clicks and keys won't reach Mac-mini · turn on Accessibility for Remote Display MC Server there");
       expect(screenReason('unavailable', host: hostName(null))?.title,
           "The computer you're controlling can't share its screen");
       expect(controlReason('unavailable', host: hostName(null)),
-          "Clicks and keys won't reach the computer you're controlling · turn on Accessibility for Remote Display Server there");
+          "Clicks and keys won't reach the computer you're controlling · turn on Accessibility for Remote Display MC Server there");
       // Ready, or a host older than the keys: nothing to say.
       for (final status in ['ready', null]) {
         expect(screenReason(status, host: 'Mac-mini'), isNull);
@@ -371,7 +371,7 @@ void main() {
     const micTip =
         'Microphone on · choose Remote Display Microphone in the call on Mac-mini';
     const sharing =
-        "Turn on camera sharing in Remote Display Server's Settings on Mac-mini";
+        "Turn on camera sharing in Remote Display MC Server's Settings on Mac-mini";
     const echo = 'If the call hears itself, use headphones at a low volume';
 
     test('says the result of a tap', () {

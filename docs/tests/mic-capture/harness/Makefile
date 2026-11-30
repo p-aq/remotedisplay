@@ -90,7 +90,7 @@ voice:
 
 # `open` makes the bundle its own app, so macOS asks about the microphone for it. The
 # bundle's LSEnvironment points HOME into build/, so the engine's config
-# (~/Library/Preferences/RemoteDisplay) lands there, however the bundle is launched;
+# (~/Library/Preferences/RemoteDisplayMC) lands there, however the bundle is launched;
 # MIC and SPEAKER reach the tests through `open --env`, which leaves the signed bundle as
 # it is. `open --stdout` fails with -10810 for a file on an external drive, so the logs go
 # to the system temp folder; `-W` can't always find the process, so wait for libtest's

@@ -1240,7 +1240,9 @@ pub fn is_rustdesk() -> bool {
 
 #[inline]
 pub fn get_uri_prefix() -> String {
-    format!("{}://", get_app_name().to_lowercase())
+    // remotedisplay: the link scheme is rdmc://, not the app name's (remotedisplaymc://),
+    // and the controllers register that (decision 0036).
+    "rdmc://".to_owned()
 }
 
 #[cfg(target_os = "macos")]

@@ -49,7 +49,7 @@ own-mic:
 
 # `open` makes the bundle its own app, so macOS asks about Screen Recording for it. The
 # bundle's LSEnvironment points HOME into build/, so the engine's config
-# (~/Library/Preferences/RemoteDisplay) lands there, however the bundle is launched.
+# (~/Library/Preferences/RemoteDisplayMC) lands there, however the bundle is launched.
 # `open --stdout` fails with -10810 for a file on an external drive, so the logs go to the
 # system temp folder; `-W` can't always find the process, so wait for libtest's last line.
 run:

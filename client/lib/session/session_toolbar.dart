@@ -809,7 +809,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
       height: 28,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
       child: Text(
-          'Remote Display ${AppVersion.label.value.isEmpty ? '' : AppVersion.label.value}'
+          'Remote Display MC ${AppVersion.label.value.isEmpty ? '' : AppVersion.label.value}'
               .trim(),
           style: const TextStyle(color: _fgDim, fontSize: 11)),
     ));

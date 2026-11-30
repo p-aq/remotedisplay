@@ -12,7 +12,7 @@ $out = Join-Path $root 'remotedisplay\out'; New-Item -ItemType Directory -Force 
 $version = ((Get-Content (Join-Path $root 'client\pubspec.yaml') | Select-String '^version:') -replace 'version:\s*', '' -split '\+')[0].Trim()
 if (-not $Tag) { $Tag = "v$version" }
 $remote = "$($cfg.sshUser)@$($cfg.macHost)"
-$files = ssh -o BatchMode=yes $remote "ls ~/workspace/remotedisplay/release/out/RemoteDisplay-*${version}-* 2>/dev/null"
+$files = ssh -o BatchMode=yes $remote "ls ~/workspace/remotedisplay/release/out/RDMC-*${version}-* 2>/dev/null"
 if (-not $files) { throw "No $version artifacts on the Mac (run tools/release-mac.sh there)" }
 foreach ($f in $files) { scp -o BatchMode=yes "${remote}:$f" $out; Write-Host "fetched: $(Split-Path $f -Leaf)" }
 # The tag goes on the commit the Mac built these from (see release-mac.sh).
@@ -25,7 +25,7 @@ if ($tagSha -match '^[0-9a-f]{40}$' -and $tagSha -ne $sha) { throw "$Tag in $Rep
 Push-Location $root
 $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 gh release view $Tag --repo $Repo *> $null; $exists = ($LASTEXITCODE -eq 0); $ErrorActionPreference = $prev
-if (-not $exists) { gh release create $Tag --repo $Repo --target $sha --title "Remote Display $version" --notes "Build $version." | Out-Null }
+if (-not $exists) { gh release create $Tag --repo $Repo --target $sha --title "Remote Display MC $version" --notes "Build $version." | Out-Null }
 $local = $files | ForEach-Object { Join-Path $out (Split-Path $_ -Leaf) }
 gh release upload $Tag @local --repo $Repo --clobber
 Pop-Location

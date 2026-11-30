@@ -2,15 +2,15 @@
 // Without JS (or if the API is unavailable) every button already points to the
 // releases page, so this only upgrades the links to direct downloads.
 (function () {
-  const REPO = 'SamuelRioTz/remotedisplay';
+  const REPO = 'p-aq/remotedisplay';
   const API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
   const ASSETS = {
-    'mac-server':    /^RemoteDisplay-Server-.*-macos\.dmg$/i,
-    'mac-client':    /^RemoteDisplay-.*-macos-client\.dmg$/i,
-    'win-installer': /^RemoteDisplay-Setup-.*\.exe$/i,
-    'win-portable':  /^RemoteDisplay-.*-windows-x64-portable\.zip$/i,
-    'android':       /^RemoteDisplay-.*-android-arm64\.apk$/i,
-    'ios':           /^RemoteDisplay-.*-ios\.ipa$/i
+    'mac-server':    /^RDMC-Server-.*-macos\.dmg$/i,
+    'mac-client':    /^RDMC-.*-macos-client\.dmg$/i,
+    'win-installer': /^RDMC-Setup-.*\.exe$/i,
+    'win-portable':  /^RDMC-.*-windows-x64-portable\.zip$/i,
+    'android':       /^RDMC-.*-android-arm64\.apk$/i,
+    'ios':           /^RDMC-.*-ios\.ipa$/i
   };
 
   function fmtSize(bytes) {

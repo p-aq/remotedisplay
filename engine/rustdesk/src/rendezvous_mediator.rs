@@ -300,7 +300,7 @@ impl RendezvousMediator {
         let start_lan_listening = true;
         // remotedisplay: in serverless mode, LAN discovery is the ONLY way
         // to find the host, so always listen (the headless server
-        // bundled inside Remote Display Server.app doesn't count as "installed").
+        // bundled inside Remote Display MC Server.app doesn't count as "installed").
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let start_lan_listening = crate::platform::is_installed() || is_serverless_lan();
         if start_lan_listening {

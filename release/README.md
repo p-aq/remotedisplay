@@ -1,4 +1,4 @@
-# release/ — Remote Display binaries
+# release/ — Remote Display MC binaries
 
 > **Current version: 1.0.16-paq.1**, build 18 (source of truth: `version:` in
 > `client/pubspec.yaml`, `1.0.16-paq.1+18`; it's reflected here, in `server-mac/Info.plist`,
@@ -25,11 +25,11 @@ binaries in git (`release/out/` is in .gitignore).
 
 | Artifact | Built on | Command |
 |---|---|---|
-| `RemoteDisplay-Setup-<ver>.exe` (Inno) + `RemoteDisplay-<ver>-windows-x64-portable.zip` | Windows PC | `release/release-windows.ps1 -Upload` |
-| `RemoteDisplay-<ver>-android-arm64.apk` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-<ver>-macos-client.dmg` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-Server-<ver>-macos.dmg` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-<ver>-ios.ipa` | Mac | `release/release-mac.sh` |
+| `RDMC-Setup-<ver>.exe` (Inno) + `RDMC-<ver>-windows-x64-portable.zip` | Windows PC | `release/release-windows.ps1 -Upload` |
+| `RDMC-<ver>-android-arm64.apk` | Mac | `release/release-mac.sh` |
+| `RDMC-<ver>-macos-client.dmg` | Mac | `release/release-mac.sh` |
+| `RDMC-Server-<ver>-macos.dmg` | Mac | `release/release-mac.sh` |
+| `RDMC-<ver>-ios.ipa` | Mac | `release/release-mac.sh` |
 
 ## Full release flow
 
@@ -72,14 +72,15 @@ binaries in git (`release/out/` is in .gitignore).
 - Team: `server-mac/team-id.sh` says which Apple team signs:
   - `RD_TEAM_ID` from the environment (also inside `release-mac.sh`, which sources `signing.env`);
   - else from `~/.config/remotedisplay/signing.env`;
-  - else the original project's team, K45698KZ4W.
+  - else none, and the builds are signed ad hoc.
 
-  A fork sets its own team in `signing.env` and never commits it. The Makefile and
+  The team goes in `signing.env` and is never committed (decision 0036). The Makefile and
   `release-mac.sh` pass it on: it goes into the server's designated requirement and its
   entitlements. A `SIGN_ID=` override with another team's certificate would break that
   requirement: `make sign` then fails at its `codesign --verify -v`.
-  iOS keeps the Xcode project's team (`DEVELOPMENT_TEAM` in `client/ios/Runner.xcodeproj`, used by
-  `tools/build-ios.sh`): a fork with another team changes it there, or runs `--skip-ios`.
+  iOS takes the same team: `tools/build-ios.sh` writes it to `client/ios/Flutter/Signing.xcconfig`
+  (`DEVELOPMENT_TEAM`, ignored by git), which the Xcode project includes. Opening the project in
+  Xcode without that file leaves the team unset there.
 - Identity: `server-mac/sign-identity.sh` picks that team's *Developer ID Application*
   certificate, else its *Apple Development* one. Never another team's certificate.
 - `signing.env` (mode 600, sourced by `release-mac.sh`) holds:
@@ -87,7 +88,7 @@ binaries in git (`release/out/` is in .gitignore).
   - `RD_SIGNING_KEYCHAIN` and `RD_SIGNING_KEYCHAIN_PASSWORD`, for a dedicated keychain;
   - `RD_NOTARY_PROFILE`, by default `remotedisplay-notary`;
   - `RD_SERVER_PROFILE` and `RD_CAMERA_PROFILE`: the Developer ID provisioning profiles for
-    `app.remotedisplay.server` and `app.remotedisplay.server.camera`. Without both, the
+    `io.github.p-aq.rdmc.server` and `io.github.p-aq.rdmc.server.camera`. Without both, the
     server ships without the camera extension;
   - `RD_RELEASE_REPO`, by default `p-aq/remotedisplay`, where `--upload` publishes (the Windows
     scripts take the same variable, or `-Repo`). The apps' update checks are compiled in
@@ -113,13 +114,13 @@ binaries in git (`release/out/` is in .gitignore).
 
 ## Installing the IPA on the iPad/iPhone
 
-The `.ipa` is signed with the development certificate (team K45698KZ4W) — Sam's
-devices are already in the profile. From the Mac, with the device connected
+The `.ipa` is signed with the signing team's development certificate: the device has to be
+in that team's development profile. From the Mac, with the device connected
 and unlocked:
 
 ```sh
 xcrun devicectl list devices            # UDID
-xcrun devicectl device install app --device <UDID> RemoteDisplay-<ver>-ios.ipa
+xcrun devicectl device install app --device <UDID> RDMC-<ver>-ios.ipa
 ```
 
 (Also: drag it onto the device in Finder, or Apple Configurator.)
@@ -128,7 +129,7 @@ The development signature expires: reinstall when the profile lapses.
 ## Notes
 
 - The Windows portable ZIP runs from any folder without installing; the config
-  lives in `%APPDATA%\RemoteDisplay` (older 0.x builds used `%APPDATA%\RustDesk`; that folder can be deleted).
+  lives in `%APPDATA%\RemoteDisplayMC` (the original Remote Display's is `%APPDATA%\RemoteDisplay`).
 - Installer validated with silent install/uninstall (`/VERYSILENT`).
 - The release scripts pass `--repo` to every `gh release` call. For other `gh` commands, point
   `gh` at this repo: it's a fork, and unconfigured `gh` resolves to the parent

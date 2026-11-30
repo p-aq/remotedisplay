@@ -1,4 +1,4 @@
-// ls-probe's Accessibility engine (accessibility.sh): headless like remotedisplayd, asking
+// ls-probe's Accessibility engine (accessibility.sh): headless like rdmcd, asking
 // for Accessibility's and Screen Recording's status without a prompt, so tccd logs which
 // identity it checks. Notes the answers in the file named by its argument, then exits.
 #import <AppKit/AppKit.h>

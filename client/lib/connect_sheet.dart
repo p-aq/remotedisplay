@@ -248,7 +248,7 @@ class _ConnectSheetState extends State<ConnectSheet> {
                       // other hosts are RustDesk's, with their own password.
                       helperText: widget.machine.platform.isEmpty ||
                               widget.machine.platform == kPeerPlatformMacOS
-                          ? 'The password set in Remote Display Server on the Mac.'
+                          ? 'The password set in Remote Display MC Server on the Mac.'
                           : null,
                       helperStyle: TextStyle(color: ui.muted, fontSize: 12)),
               onChanged: (_) => setState(() {}),

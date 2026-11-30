@@ -1,7 +1,7 @@
 // Remote Display Camera: wraps pixel buffers in the sample buffers the source stream
 // sends, each with a format description that matches it.
 //
-// Frames that VideoToolbox decodes, as remotedisplayd's are, carry colour tags: the
+// Frames that VideoToolbox decodes, as rdmcd's are, carry colour tags: the
 // decoder attaches them to every frame, and guesses them when the controller's stream
 // has none. CoreMedia refuses a sample buffer whose format description doesn't carry
 // the same tags (kCMSampleBufferError_InvalidMediaFormat, -12743), so the stream's

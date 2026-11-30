@@ -257,7 +257,7 @@ mod capture {
     }
 
     /// A controller's microphone, played into Remote Display Microphone from this process
-    /// as `remotedisplayd` plays it (decision 0021), must not come back in the host's
+    /// as `rdmcd` plays it (decision 0021), must not come back in the host's
     /// sound, or the controller hears itself. Needs the driver (docs/tests/virtual-mic/)
     /// as well as Screen Recording.
     #[test]

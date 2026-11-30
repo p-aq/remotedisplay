@@ -1,10 +1,10 @@
-// Remote Display Camera: the camera extension that Remote Display Server installs
+// Remote Display Camera: the camera extension that Remote Display MC Server installs
 // (spec, Host side; first written as the Phase 0 harness in
 // docs/tests/camera-extension/harness/).
 //
 // One device with two streams:
 // - source: what FaceTime, Zoom and other apps read;
-// - sink: what remotedisplayd (src/platform/macos_camera_sink.mm) writes into
+// - sink: what rdmcd (src/platform/macos_camera_sink.mm) writes into
 //   through the CoreMediaIO C API. One program at a time feeds it, and the device
 //   publishes which (decision 0033, option 2), so the app can say when it isn't ours.
 //
@@ -20,7 +20,7 @@ import Foundation
 import os.log
 import Security
 
-let log = Logger(subsystem: "app.remotedisplay.server.camera", category: "extension")
+let log = Logger(subsystem: "io.github.p-aq.rdmc.server.camera", category: "extension")
 
 // Fixed IDs, so apps remember "Remote Display Camera" across restarts.
 let kDeviceID = UUID(uuidString: "5B3D7E21-6C0A-4E7B-9D6F-2A1C8E4B7F10")!
@@ -29,8 +29,8 @@ let kSinkStreamID = UUID(uuidString: "5B3D7E21-6C0A-4E7B-9D6F-2A1C8E4B7F12")!
 let kDeviceName = "Remote Display Camera"
 let kIdleTimeoutNs: UInt64 = 500_000_000
 let kPlaceholderFPS = 5
-/// remotedisplayd's signing identifier (server-mac/Makefile, CODE_ID).
-let kFeederSigningID = "app.remotedisplay.server"
+/// rdmcd's signing identifier (server-mac/Makefile, CODE_ID).
+let kFeederSigningID = "io.github.p-aq.rdmc.server"
 /// A custom device property: the pid of the program feeding the sink, as a string, empty
 /// when none is. Read through CoreMediaIO as selector 'feed' (server-mac's CameraFeeder).
 let kFeederProperty = CMIOExtensionProperty(rawValue: "4cc_feed_glob_0000")
@@ -49,7 +49,7 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
     private var placeholder: CVPixelBuffer?
 
     // Everything below runs on `queue`.
-    private let queue = DispatchQueue(label: "app.remotedisplay.server.camera.device", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "io.github.p-aq.rdmc.server.camera.device", qos: .userInteractive)
     private var sourceClients = 0
     private var placeholderTimer: DispatchSourceTimer?
     /// The one program feeding the sink, from authorization until it stops or disconnects.
@@ -399,18 +399,18 @@ let ownTeamID: String? = {
 }()
 
 enum FeederCheck {
-    /// remotedisplayd, signed by this extension's own team.
+    /// rdmcd, signed by this extension's own team.
     case verified
-    /// Not shown to be remotedisplayd: accepted, and the app shows it (decision 0033, option 2).
+    /// Not shown to be rdmcd: accepted, and the app shows it (decision 0033, option 2).
     case unverified
     /// CoreMediaIO names another program.
     case refused
 }
 
-/// Whether the client is remotedisplayd signed by this extension's own team: its running
+/// Whether the client is rdmcd signed by this extension's own team: its running
 /// code, looked up by pid, checked against the Makefile's designated requirement, or,
 /// where the sandbox refuses that lookup, the program it runs from, checked on disk.
-/// CoreMediaIO's signing identifier only refuses: it reports "unknown" for remotedisplayd
+/// CoreMediaIO's signing identifier only refuses: it reports "unknown" for rdmcd
 /// and every other feeder tried (live session, 2026-11-19).
 func checkFeeder(_ client: CMIOExtensionClient) -> FeederCheck {
     let reported = client.signingID ?? "nothing"
@@ -432,7 +432,7 @@ func checkFeeder(_ client: CMIOExtensionClient) -> FeederCheck {
     if status == errSecSuccess, let code, let requirement {
         status = SecCodeCheckValidity(code, [], requirement)
     }
-    // The sandbox refuses looking up another process's code: EPERM for remotedisplayd,
+    // The sandbox refuses looking up another process's code: EPERM for rdmcd,
     // EACCES for other feeders (live session, 2026-11-19).
     var path = ""
     if status == 100001 || status == 100013, let requirement {

@@ -87,13 +87,14 @@ String _start(String host) =>
     host.isEmpty ? host : '${host[0].toUpperCase()}${host.substring(1)}';
 
 /// Why the host can't receive [kind], or null when it can, said as where to fix
-/// it. [status] is [hostStatus]; [hostIsMac] tells a 1.0.x Mac host from a host
-/// that isn't a Mac; [host] is [hostName].
+/// it. [status] is [hostStatus]; [hostIsMac] tells a Mac host without camera
+/// and microphone forwarding (the original Remote Display Server, or an older
+/// build) from a host that isn't a Mac; [host] is [hostName].
 String? hostReason(String? status, String kind,
     {required bool hostIsMac, required String host}) {
   if (status == null) {
     return hostIsMac
-        ? 'Update Remote Display Server on $host'
+        ? 'Install Remote Display MC Server on $host'
         : 'Only a Mac can receive a ${_noun(kind)} for now';
   }
   switch (status) {
@@ -101,12 +102,12 @@ String? hostReason(String? status, String kind,
       return null;
     case 'not-allowed':
       // The owner's switch in the server app's Settings.
-      return "Turn on ${_noun(kind)} sharing in Remote Display Server's Settings on $host";
+      return "Turn on ${_noun(kind)} sharing in Remote Display MC Server's Settings on $host";
     case 'not-installed':
       // What hosts send for any camera or microphone that isn't working yet:
       // not installed, or installed and waiting for an admin. Setup's row says
       // which and offers the step (Install…, or Open Settings…).
-      return "Finish setting up ${_device(kind)} in Remote Display Server's Setup on $host";
+      return "Finish setting up ${_device(kind)} in Remote Display MC Server's Setup on $host";
     case 'not-approved': // not sent by hosts yet
       return 'An admin needs to allow ${_device(kind)} in System Settings on $host';
     default:
@@ -256,7 +257,7 @@ Map<String, dynamic> loginAdditions(Map<String, dynamic> peerInfo) {
     hostScreen == 'unavailable'
         ? (
             title: "${_start(host)} can't share its screen",
-            text: 'Turn on Screen Recording for Remote Display Server on $host'
+            text: 'Turn on Screen Recording for Remote Display MC Server on $host'
           )
         : null;
 
@@ -267,7 +268,7 @@ Map<String, dynamic> loginAdditions(Map<String, dynamic> peerInfo) {
 /// [hostName].
 String? controlReason(Object? hostControl, {required String host}) =>
     hostControl == 'unavailable'
-        ? "Clicks and keys won't reach $host · turn on Accessibility for Remote Display Server there"
+        ? "Clicks and keys won't reach $host · turn on Accessibility for Remote Display MC Server there"
         : null;
 
 /// What the status line over the session says when a forward of [kind] goes from

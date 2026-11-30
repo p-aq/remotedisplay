@@ -459,7 +459,7 @@ static void DrawCard(CVPixelBufferRef buffer, uint64_t frame, int fps) {
         char clock[32], caption[96];
         snprintf(clock, sizeof(clock), "%02d:%02d:%02d.%03d", local.tm_hour, local.tm_min, local.tm_sec,
                  (int)(now.tv_usec / 1000));
-        snprintf(caption, sizeof(caption), "Remote Display test pattern  ·  frame %llu  ·  %dx%d at %d fps",
+        snprintf(caption, sizeof(caption), "Remote Display MC test pattern  ·  frame %llu  ·  %dx%d at %d fps",
                  (unsigned long long)frame, (int)w, (int)h, fps);
         CGContextSetRGBFillColor(cg, 0, 0, 0, .85);
         CGContextFillRect(cg, CGRectMake(w * .15, h * .5, w * .7, h * .3));
@@ -603,7 +603,7 @@ static MacCameraCapture* StartTestPattern(int width, int height, int fps, int bi
     c->width = fits ? width & ~1 : 1280;
     c->height = fits ? height & ~1 : 720;
     c->fps = fps >= 1 && fps <= 60 ? fps : 30;
-    c->queue = dispatch_queue_create("app.remotedisplay.camera", DISPATCH_QUEUE_SERIAL);
+    c->queue = dispatch_queue_create("io.github.p-aq.rdmc.camera", DISPATCH_QUEUE_SERIAL);
     NSDictionary* attributes = @{
         (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
         (id)kCVPixelBufferWidthKey : @(c->width),
@@ -673,7 +673,7 @@ extern "C" MacCameraCapture* MacCameraCaptureStart(const char* uniqueID, int wid
         c->callback = callback;
         c->lost = lost;
         c->ctx = ctx;
-        c->queue = dispatch_queue_create("app.remotedisplay.camera", DISPATCH_QUEUE_SERIAL);
+        c->queue = dispatch_queue_create("io.github.p-aq.rdmc.camera", DISPATCH_QUEUE_SERIAL);
         c->session = [[AVCaptureSession alloc] init];
         // Before the session starts, so nothing is missed.
         Watch(c, device);

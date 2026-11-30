@@ -14,8 +14,8 @@ The native macOS server lives in [`../server-mac`](../server-mac).
 | No update check | `src/common.rs` | `check_software_update()` returns immediately |
 | Headless CM | `src/core_main.rs` + `src/server/connection.rs` | connection manager with no UI (the non-flutter build has no Sciter; it used to crash on every connection) |
 | No chat | `src/server/connection.rs` | the host ignores chat messages |
-| Server listens for LAN discovery in serverless mode | `src/rendezvous_mediator.rs` | upstream only starts `lan::start_listening()` if `platform::is_installed()` (= `/Applications/RustDesk.app`); our headless `remotedisplayd` isn't installed that way → the server never answered pings and clients saw it as a bare IP until the 1st connection. Now it also starts if `is_serverless_lan()`. |
-| Silent serverless mode + `--check-perms` | `src/common.rs`, `src/server.rs`, `src/hbbs_http/sync.rs`, `src/core_main.rs` | in serverless mode: no NAT test against 127.0.0.1:21116, no 30 config-sync retries with the root `ipc_service` (nor the 3 s startup wait), no heartbeat/sysinfo to 21114 (the lazy `SENDER` had `signal_receiver()` start it on every connection, skipping the `start()` gate), no remote auditing. `remotedisplayd --check-perms` prints `{"accessibility":..,"screen":..}` from a fresh process (TCC caches Screen Recording per process). |
+| Server listens for LAN discovery in serverless mode | `src/rendezvous_mediator.rs` | upstream only starts `lan::start_listening()` if `platform::is_installed()` (= `/Applications/RustDesk.app`); our headless `rdmcd` isn't installed that way → the server never answered pings and clients saw it as a bare IP until the 1st connection. Now it also starts if `is_serverless_lan()`. |
+| Silent serverless mode + `--check-perms` | `src/common.rs`, `src/server.rs`, `src/hbbs_http/sync.rs`, `src/core_main.rs` | in serverless mode: no NAT test against 127.0.0.1:21116, no 30 config-sync retries with the root `ipc_service` (nor the 3 s startup wait), no heartbeat/sysinfo to 21114 (the lazy `SENDER` had `signal_receiver()` start it on every connection, skipping the `start()` gate), no remote auditing. `rdmcd --check-perms` prints `{"accessibility":..,"screen":..}` from a fresh process (TCC caches Screen Recording per process). |
 | Auto codec picks VP9 on LAN | `libs/scrap/src/common/codec.rs`, `libs/hbb_common/src/config.rs` | shared `Config::is_serverless_lan()`; with *Auto* preference the server picks VP9 in serverless mode (AV1 only when explicitly requested). |
 | Discovery without broadcast | `src/lan.rs` | besides UDP broadcast: **unicast** discovery ping to every host on the local subnets (+ Tailscale peers) and a TCP scan of the direct port; on iOS (broadcast doesn't go out without the multicast entitlement) interfaces are read with `getifaddrs` (`default_net` isn't available) and there's no Tailscale CLI |
 | `showToolbar` / `keyHelpHorizontal` on the MOBILE RemotePage | `flutter/lib/mobile/pages/remote_page.dart` | like the desktop flag: hides the bar/FAB/gesture help; `MobileRemotePageController` (open/close keyboard + `isKeyboardShown`, real state also with a physical keyboard); `KeyHelpTools(horizontal:)` = auxiliary keys in ONE row with horizontal scroll instead of 3 rows. Used by `client/` on Android/iOS to put up ITS OWN toolbar. |
@@ -55,8 +55,8 @@ rebuild invalidates the Screen Recording/Accessibility permissions already grant
 name `RemoteDisplaySign`) and sign every build before installing:
 
 ```bash
-codesign --force --sign RemoteDisplaySign --identifier app.remotedisplay.engine \
-  ~/.local/share/remotedisplay/rustdesk
+codesign --force --sign RemoteDisplaySign --identifier io.github.p-aq.rdmc.engine \
+  ~/.local/share/rdmc/rustdesk
 ```
 
 With a stable identity, permissions are granted **only once** and survive rebuilds.
@@ -159,7 +159,7 @@ cd ../../client && flutter build macos --release
   Rust sides stay generated and ignored.
 
 Results: the library builds in 2 m 43 s, and the app
-(`build/macos/Build/Products/Release/RemoteDisplay.app`, 57.5 MB, ad-hoc signed) builds
+(`build/macos/Build/Products/Release/RemoteDisplayMC.app`, 57.5 MB, ad-hoc signed) builds
 with only third-party warnings. `pod install` recomputes `Podfile.lock`'s plugin checksums on another
 Mac; that diff isn't a change, so don't commit it. Disk: 4.2 GB for Flutter, 0.5 GB for
 the pub cache.
@@ -197,12 +197,12 @@ Upstream's auto codec picks AV1 if the client supports it; on LAN that buys noth
 1080p/4K hangs modest clients (a 4-vCPU VM: endless "Connecting…" / black screen). Patch 06
 (`libs/scrap/src/common/codec.rs` + `Config::is_serverless_lan()` in hbb_common): in serverless
 mode with *Auto* preference the engine uses **VP9**; the client can still pick AV1
-explicitly from Display → Codec. NOTE: `av1-test` in RemoteDisplay2.toml is NOT a preference
+explicitly from Display → Codec. NOTE: `av1-test` in RemoteDisplayMC2.toml is NOT a preference
 (it's the AV1 capability probe, which the engine rewrites to `'Y'`).
 
 ## LAN-only config (a second lock on top of the patch)
 
-`mac/RemoteDisplay2.toml` and `windows/RemoteDisplay2.toml`: rendezvous/relay/api pointed at `127.0.0.1`,
+`mac/RemoteDisplayMC2.toml` and `windows/RemoteDisplayMC2.toml`: rendezvous/relay/api pointed at `127.0.0.1`,
 `direct-server=Y` (port 21118), update-check disabled. Connection: direct IP
 (`192.168.1.117` on LAN, `100.68.94.32` over Tailscale — both routes already tested).
 
@@ -252,7 +252,7 @@ The final .exe: `flutter/build/windows/x64/runner/Release/rustdesk.exe` + LAN-on
 the discovered peers cache (address, engine id, name — an entry with an address only was found by the
 port scan, a reply never arrived), every recent peer's saved identity, the home's `rd-*` local options
 (fingerprints, last keys, aliases, remembered routes), the Windows Firewall rules that name
-`remotedisplay.exe`, and the last `discover …` lines of the client log (`discover done: N replies, M port
+`rdmc.exe`, and the last `discover …` lines of the client log (`discover done: N replies, M port
 hits` — hits without replies means the UDP replies are being dropped). Run it over ssh or locally:
 
 ```
@@ -264,7 +264,7 @@ firewall rule on a *local* port 21119 changes nothing on the client; what lets t
 inbound rule (elevated PowerShell, adjust the path for a per-user install):
 
 ```
-New-NetFirewallRule -DisplayName "Remote Display discovery" -Direction Inbound -Action Allow -Protocol UDP -Program "$env:LOCALAPPDATA\Programs\Remote Display\remotedisplay.exe"
+New-NetFirewallRule -DisplayName "Remote Display MC discovery" -Direction Inbound -Action Allow -Protocol UDP -Program "$env:LOCALAPPDATA\Programs\Remote Display MC\rdmc.exe"
 ```
 
 ## Building for Android (tablet/phone → Mac) — tested recipe, August 2026
@@ -272,8 +272,8 @@ New-NetFirewallRule -DisplayName "Remote Display discovery" -Direction Inbound -
 Two possible arm64 APKs, both with the same serverless Rust lib (`config.rs` → 127.0.0.1, direct IP only)
 and both can be installed side by side. Everything is built **on the Mac**:
 - **Our client** (`client/`, default): `tools/build-android.sh [--install SERIAL]` →
-  `tools/out/remotedisplay-client-android-arm64.apk`, `applicationId app.remotedisplay.client`, label
-  "Remote Display". Own home screen (one card per machine with a **saved** badge = remembered password, one tap connects;
+  `tools/out/remotedisplay-client-android-arm64.apk`, `applicationId io.github.p_aq.rdmc.client`, label
+  "Remote Display MC". Own home screen (one card per machine with a **saved** badge = remembered password, one tap connects;
   long press = forget device; manual connection) and its own session, `MobileSessionScreen`: the engine's
   **mobile** `RemotePage` (touch gestures, virtual keyboard, rendering) with `showToolbar: false`
   (patch 03) + our own `SessionToolbar`. Pill (desktop and mobile): `‹ · peer · [minimize] · fullscreen ·
@@ -349,14 +349,14 @@ Pick codec **VP9** in the session bar if auto picks AV1.
 `tools/build-ios.sh [--deps] [--install [UDID]]`: vcpkg `arm64-ios` deps → static Rust lib
 `target/aarch64-apple-ios/release/liblibrustdesk.a` (`--features flutter,hwcodec --lib`) → `flutter build ios --release`
 in `client/` → installs and launches with `xcrun devicectl` (works with the device paired over Wi‑Fi, no USB needed).
-Runner `client/ios/` = a copy of the engine's with bundle id `app.remotedisplay.client`, team `K45698KZ4W`
-(Samuel Rioja, automatic signing), `liblibrustdesk.a` pointing at `engine/rustdesk/target`,
+Runner `client/ios/` = a copy of the engine's with bundle id `io.github.p-aq.rdmc.client`, the team from
+`server-mac/team-id.sh` in the ignored `client/ios/Flutter/Signing.xcconfig` (automatic signing), `liblibrustdesk.a` pointing at `engine/rustdesk/target`,
 `bridge_generated.h` copied from the macOS runner (upstream's CI generates it for iOS), Info.plist with
 `NSLocalNetworkUsageDescription` (iOS asks for local network permission on first use) and empty entitlements
 (no `aps-environment`/`wifi-info`, which the client doesn't use and which require capabilities on the App ID).
 Same Dart as Android (`_runMobile()` + `MobileSessionScreen`); the engine already carries the iOS
 keyboard workarounds. No screenshots possible from the Mac (iOS 17+ requires a root tunnel for screenshots): verify
-from the server side instead (`lsof -iTCP:21118`, `remotedisplayd` log).
+from the server side instead (`lsof -iTCP:21118`, `rdmcd` log).
 **Empty "On your network" on iOS** (25-08-2026): UDP broadcast doesn't go out without `com.apple.developer.networking.multicast`
 and the fork's port scan was compiled out on iOS. Fix in `lan.rs`: scanning enabled on iOS
 (`getifaddrs`) + unicast discovery ping to every host (all platforms → the Mac shows up
@@ -377,7 +377,7 @@ with the normal dialogs. Recipe (on the Mac):
 3. `cargo build --features flutter --lib --release` (llvm@17 env, same as the host) → `liblibrustdesk.dylib`.
 4. `cd flutter && flutter build macos --release` → `build/macos/Build/Products/Release/RustDesk.app`.
 5. Ad-hoc sign and remove quarantine: `codesign --force --deep --sign - RustDesk.app; xattr -dr com.apple.quarantine RustDesk.app`.
-6. Package the DMG: `hdiutil create -volname Remote Display -srcfolder <folder with app+Applications symlink> -format UDZO RemoteDisplay-Install.dmg`.
+6. Package the DMG: `hdiutil create -volname "Remote Display MC" -srcfolder <folder with app+Applications symlink> -format UDZO RDMC-Install.dmg`.
 
 Installation (user): open the DMG → drag to Applications → open → accept the
 permissions → set a permanent password → Settings → enable "Direct IP Access" (port 21118).
@@ -410,10 +410,10 @@ of the private repo, one tag per version (`v<version from client/pubspec.yaml>`)
 
 | Artifact | Built on | Script |
 |---|---|---|
-| `RemoteDisplay-Setup-<ver>.exe` (Inno Setup) + `RemoteDisplay-<ver>-windows-x64-portable.zip` | Windows PC | `release/release-windows.ps1 -Upload` |
-| `RemoteDisplay-<ver>-android-arm64.apk` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-<ver>-macos-client.dmg` and `RemoteDisplay-Server-<ver>-macos.dmg` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-<ver>-ios.ipa` (development signature; install with `xcrun devicectl device install app`) | Mac | `release/release-mac.sh` |
+| `RDMC-Setup-<ver>.exe` (Inno Setup) + `RDMC-<ver>-windows-x64-portable.zip` | Windows PC | `release/release-windows.ps1 -Upload` |
+| `RDMC-<ver>-android-arm64.apk` | Mac | `release/release-mac.sh` |
+| `RDMC-<ver>-macos-client.dmg` and `RDMC-Server-<ver>-macos.dmg` | Mac | `release/release-mac.sh` |
+| `RDMC-<ver>-ios.ipa` (development signature; install with `xcrun devicectl device install app`) | Mac | `release/release-mac.sh` |
 
 Flow: on the Mac `release-mac.sh` leaves everything in `release/out/`; from the PC,
 `release/release-fetch-mac.ps1` fetches them via scp and uploads them to the Release with `gh` (authenticated
