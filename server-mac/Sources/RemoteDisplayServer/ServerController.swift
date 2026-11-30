@@ -105,13 +105,23 @@ final class ServerController {
     /// straight from the DMG): the bundle path is temporary and the LaunchAgent will stop starting.
     var translocated: Bool { Bundle.main.bundlePath.contains("/AppTranslocation/") }
 
-    var isReady: Bool { serviceRunning && screenOK && accessibilityOK }
+    /// Another program that listens on the service port too, by name, while the engine
+    /// runs; nil when none does. The engine lets a second listener share its port
+    /// (SO_REUSEPORT), and the one that bound last takes the connections. Beside the
+    /// original Remote Display Server, whose service no longer stops this one's, both listen
+    /// on 21118 (decision 0036).
+    var portSharedWith: String?
+
+    var isReady: Bool { serviceRunning && screenOK && accessibilityOK && portSharedWith == nil }
     var missingCount: Int {
         (serviceRunning ? 0 : 1) + (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1) + (passwordSet ? 0 : 1)
     }
     var statusLine: String {
         if engineProblem != nil { return "Cannot run on this Mac" }
         if !serviceRunning { return "Stopped" }
+        if let other = portSharedWith {
+            return "Running · \(other) also listens on port \(Self.port): turn its service off"
+        }
         let perms = (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1)
         if perms > 0 { return "Running · \(perms) permission\(perms == 1 ? "" : "s") missing" }
         if !passwordSet { return "Running · no password set" }
@@ -310,6 +320,7 @@ final class ServerController {
         // so a 2s connect-probe kept the Mac awake forever and churned the engine's
         // connection handler (`Input thread exited` every 2s).
         serviceRunning = processRunning()
+        portSharedWith = serviceRunning ? otherListener() : nil
         if let (s, a, f) = readEnginePerms() {
             screenOK = s
             accessibilityOK = a
@@ -437,6 +448,24 @@ final class ServerController {
     private func enginePid() -> Int32? {
         let out = run("/usr/bin/pgrep", ["-f", Self.enginePattern])
         return out.split(separator: "\n").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }.first
+    }
+
+    /// The first process other than the engine that listens on the service port, by name
+    /// (lsof -F pc prints a "p<pid>" line, then a "c<command>" line, per process). lsof
+    /// sees only this user's processes, which is where another server's engine runs.
+    private func otherListener() -> String? {
+        guard let own = enginePid() else { return nil }
+        let out = run("/usr/sbin/lsof", ["-nP", "-iTCP:\(Self.port)", "-sTCP:LISTEN", "-F", "pc"])
+        var pid: Int32?
+        for line in out.split(separator: "\n") {
+            if line.hasPrefix("p") {
+                pid = Int32(line.dropFirst())
+            } else if line.hasPrefix("c"), let p = pid, p != own {
+                let command = String(line.dropFirst())
+                return command == "remotedisplayd" ? "Remote Display Server" : command
+            }
+        }
+        return nil
     }
 
     /// Established TCP connections of the engine on the service port → peers.

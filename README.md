@@ -59,7 +59,9 @@ themselves are the Mac's business (add virtual ones with
 Binaries are on this fork's [Releases](https://github.com/p-aq/remotedisplay/releases)
 page, named `RDMC-…`: Windows installer and portable zip, macOS client and server DMGs,
 Android APK, iOS IPA (development signing for now). The original Remote Display's releases
-are on its own site.
+are on its own site. Both servers can be installed on one Mac, but only one serves at a time:
+they use the same port, so turn the other one's service off (Remote Display MC Server says
+when another server listens on its port).
 
 The macOS builds are Apple silicon only for now (the engine is not built for Intel). The
 client and server DMGs are signed with a Developer ID certificate and notarized by Apple,

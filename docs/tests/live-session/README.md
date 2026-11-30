@@ -34,11 +34,11 @@ The session finished on 2026-11-21 ([notes](#run-on-2026-11-21-tests-10-to-23)):
 | `harness/profiles.sh` | On the build Mac, before a build with the camera: checks both provisioning profiles against what `server-mac/Makefile` signs. It checks each profile's team, App ID, platform and expiry, the install entitlement, the app group, the host Macs and the signing identity's certificate, then prints the `make` command. macOS itself only refuses a wrong profile on the host, at launch or activation |
 | `harness/clap.m`, `harness/Makefile` | `rd-clap`, run on the host: records a reference microphone and Remote Display Microphone at once, and gives each clap's delay between the two ([what the figure includes](#what-rd-claps-figure-includes)). `make latency` runs it as `rd-clap.app`, so microphone access goes to it alone. `make clap-test` checks the onset detection and the pairing on generated claps, and `make clean` resets its access and deletes it |
 | `harness/lipsync.m` | `rd-lipsync` (`make lipsync`, `lipsync-test`, `lipsync-clip`): test 10's lip sync from a QuickTime recording. It pairs each flash in the picture with its beep or clap in the sound, and writes contact sheets of the frames around each sound for claps read by eye |
-| `harness/sink_probe.m` | Starts Remote Display Camera's sink as `remotedisplayd` does, to see whether the extension accepts a given program as its feeder ([decision 0033](../../architecture/decisions/0033-who-may-feed-the-camera.md)) |
+| `harness/sink_probe.m` | Starts Remote Display Camera's sink as `rdmcd` does, to see whether the extension accepts a given program as its feeder ([decision 0033](../../architecture/decisions/0033-who-may-feed-the-camera.md)) |
 
-To run a session, put the server app (`server-mac/.build/Remote Display Server.app`) and
+To run a session, put the server app (`server-mac/.build/Remote Display MC Server.app`) and
 `host.sh` in one folder and AirDrop it to the host. For a controller other than the build
-Mac, do the same with the client (`client/build/macos/Build/Products/Release/RemoteDisplay.app`)
+Mac, do the same with the client (`client/build/macos/Build/Products/Release/RemoteDisplayMC.app`)
 and `controller.sh`.
 
 ### What rd-clap's figure includes
@@ -142,12 +142,12 @@ On the build Mac, after joining the program:
    Certificates…* › + › *Apple Development*. Xcode puts it in the login keychain.
 2. **App IDs.** In developer.apple.com › Certificates, Identifiers & Profiles ›
    Identifiers, add two App IDs of type App:
-   - `app.remotedisplay.server`, with *System Extension* and *App Groups*;
-   - `app.remotedisplay.server.camera`, with *App Groups*.
+   - `io.github.p-aq.rdmc.server`, with *System Extension* and *App Groups*;
+   - `io.github.p-aq.rdmc.server.camera`, with *App Groups*.
 
    Don't register an app group. The portal only takes `group.` IDs, and a Mac profile
    whose App ID has App Groups on covers `<TEAM_ID>.*`, which includes the build's
-   `<TEAM_ID>.app.remotedisplay.server` ([Apple DTS](https://developer.apple.com/forums/thread/721701)).
+   `<TEAM_ID>.io.github.p-aq.rdmc.server` ([Apple DTS](https://developer.apple.com/forums/thread/721701)).
 3. **Devices.** Add each Mac that will host under macOS, by its Provisioning UDID (System
    Information › Hardware). A Mac added later means generating the profiles again.
 4. **Profiles.** Add a *macOS App Development* profile for each App ID, with the Apple
@@ -272,7 +272,7 @@ the extension. A phone that joins the Zoom meetings is the far end.
 
 | # | Test | How | Passes when | Result |
 |---|---|---|---|---|
-| 1 | Install the camera | Setup › Camera › *Install…*, then allow it in System Settings › General › Login Items & Extensions › Camera Extensions, with the controller connected | `systemextensionsctl list` shows `app.remotedisplay.server.camera` `[activated enabled]`, Setup says it's installed, and the controller's Camera row becomes available without reconnecting | Host side **PASS** (2026-11-19): `[activated enabled]` after one approval. Installed before the controller connected, so the row's live update wasn't seen. OBS Virtual Camera, waiting for approval, was enabled by the same approval |
+| 1 | Install the camera | Setup › Camera › *Install…*, then allow it in System Settings › General › Login Items & Extensions › Camera Extensions, with the controller connected | `systemextensionsctl list` shows `io.github.p-aq.rdmc.server.camera` `[activated enabled]`, Setup says it's installed, and the controller's Camera row becomes available without reconnecting | Host side **PASS** (2026-11-19): `[activated enabled]` after one approval. Installed before the controller connected, so the row's live update wasn't seen. OBS Virtual Camera, waiting for approval, was enabled by the same approval |
 | 2 | Placeholder | Photo Booth, Remote Display Camera, nothing forwarded | The *Waiting for the camera* card (*No controller connected* when this ran) | **PASS**: the card (Photo Booth mirrors its preview) |
 | 3 | The test card | Open the client with `--camera-test-pattern`, then Devices › Camera › *Test pattern* | Photo Booth shows the card and its clock moves smoothly. The extension accepts `remotedisplayd` (its log). Record whether macOS asks for camera access for Remote Display Server (spec, Open questions) | **FAIL** with the real extension, which refused `remotedisplayd` ([decision 0033](../../architecture/decisions/0033-who-may-feed-the-camera.md)). **PASS** with a test build that lets any feeder in: 1280×720 at 30 fps, the clock moving smoothly. No camera prompt (issue #7, below) |
 | 4 | The real camera | The MacBook Pro's camera, in Photo Booth, FaceTime, QuickTime, Zoom, Teams and a WebRTC test page in Safari and Chrome | The picture shows in each | **PASS** (test build) in all seven: 1280×720 at 30 fps, 0 frames dropped in the first 2,493 |

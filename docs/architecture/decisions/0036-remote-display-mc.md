@@ -127,5 +127,10 @@ Left as they are, beyond the ones above:
   harnesses under `docs/tests/`, which are records too. The harnesses for the next rounds,
   `docs/tests/live-session/harness/` and the VM's `redeploy-server.sh`, use the new ones.
 
-Both servers listen on the same ports, so only one of them serves at a time on a Mac;
-`host.sh before` stops while port 21118 is taken.
+Both servers listen on the same ports, so only one of them serves at a time on a Mac. Before,
+they shared the LaunchAgent label, so starting one service stopped the other's; now nothing
+does. The engine lets a second listener share its port (`SO_REUSEPORT`), and the one that bound
+last takes the connections, so the server app looks for another listener on port 21118 and,
+while there is one, shows *Running · Remote Display Server also listens on port 21118: turn its
+service off* instead of *Ready*. It leaves the other app's service alone. `host.sh before`
+stops while port 21118 is taken.
