@@ -140,7 +140,7 @@ class _TrackpadScreenState extends State<TrackpadScreen> {
           child: Padding(
             padding: const EdgeInsets.all(32),
             child: Text(
-              'No active session.\nConnect from Remote Display first, then open the trackpad.',
+              'No active session.\nConnect from Remote Display MC first, then open the trackpad.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: _fgDim, fontSize: 15),
             ),

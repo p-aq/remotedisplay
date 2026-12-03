@@ -3,18 +3,18 @@ import Foundation
 import Observation
 import ServiceManagement
 
-/// Controls the Remote Display engine (`remotedisplayd`), running it as an INDEPENDENT
+/// Controls the Remote Display engine (`rdmcd`), running it as an INDEPENDENT
 /// PROCESS via LaunchAgent — NOT as a child of this app.
 ///
 /// Why LaunchAgent and not a child process: when the engine runs as a child of the
 /// app, macOS does NOT let it inject events (CGEventPost) even if AXIsProcessTrusted
 /// says true (the child's "responsible process" breaks TCC attribution for
 /// injection). As an independent process, the engine is its own TCC subject with the
-/// `app.remotedisplay.server` identity (the same as the app, signed with a stable cert)
+/// `io.github.p-aq.rdmc.server` identity (the same as the app, signed with a stable cert)
 /// → a single permission that ALSO actually works for control.
 @Observable
 final class ServerController {
-    static let agentLabel = "app.remotedisplay.server"
+    static let agentLabel = "io.github.p-aq.rdmc.server"
     static let port: UInt16 = 21118
 
     var serviceRunning = false
@@ -29,20 +29,75 @@ final class ServerController {
     var lastError: String?
     /// Peers currently connected ("ip:port" remote), via the engine's lsof.
     var sessions: [String] = []
-    /// Whether a permanent password is set (RemoteDisplay.toml → password not empty).
+    /// The controller's name for each peer that has logged in, from
+    /// rdmc-sessions.json, which the engine rewrites every 2 s (decision 0009).
+    /// Empty when the service is off. `sessions` stays the list: this only names its peers.
+    var sessionNames: [String: String] = [:]
+    /// Whether a permanent password is set (RemoteDisplayMC.toml → password not empty).
     var passwordSet = false
+    /// The owner's switch for camera and microphone forwarding, as the engine reports it
+    /// in rdmc-perms.json (decision 0009). Off by default.
+    var deviceForwardOn = false
+    /// What the owner just chose, shown until the engine's file (rewritten every 2 s)
+    /// agrees, so the toggle doesn't flick back. After `until` the engine's value wins.
+    private var pendingDeviceForward: (value: Bool, until: Date)?
+    /// The controller sending its camera, from rdmc-forwarding.json, which the
+    /// engine rewrites every 2 s (decision 0009). Nil when no one is, or the service is off.
+    var cameraSender: String?
+    /// The same for the microphone.
+    var microphoneSender: String?
+    /// Remote Display Camera, the camera extension: bundled only in builds signed with its
+    /// provisioning profiles (decision 0019). Setup's Camera row shows its state.
+    var cameraState: CameraExtension.State = CameraExtension.bundled ? .notInstalled : .notBundled
+    /// Why the last install or removal failed, until the next one.
+    var cameraError: String?
+    /// The app replaced the camera extension with its own version (an app update): apps that
+    /// were using Remote Display Camera have to be reopened to see it again, so Setup's Camera
+    /// row and the menu say so until the owner dismisses it. Kept across launches.
+    var cameraUpdated = UserDefaults.standard.bool(forKey: ServerController.cameraUpdatedKey)
+    static let cameraUpdatedKey = "cameraExtensionUpdated"
+    /// The program feeding Remote Display Camera when it isn't the engine: the extension
+    /// lets any program feed it, one at a time (decision 0033, option 2). Nil otherwise.
+    var otherCameraFeeder: String?
+    /// When Remote Display Camera last became installed in this launch. The app leaves
+    /// CoreMediaIO alone until it has been for a few seconds, so its first lookup sees the
+    /// device: a process already using CoreMediaIO may never get one that appears later
+    /// (camera session, 2026-11-21).
+    @ObservationIgnored private var cameraInstalledAt: Date?
+    @ObservationIgnored private let cameraExtension = CameraExtension()
+    /// Remote Display Microphone, the virtual mic's driver, which every build bundles
+    /// (decision 0027). Setup's Microphone row shows its state.
+    var microphoneState: MicrophoneDriver.State = .notInstalled
+    /// Why the last install or removal failed, until the next one.
+    var microphoneError: String?
+    @ObservationIgnored private let microphoneDriver = MicrophoneDriver()
     var engineVersion = "—"
     /// Newer release published on GitHub (e.g. "1.0.3"), or nil. Checked at launch and
     /// every 6 hours; the update itself stays manual (the link opens the releases page).
+    /// This fork's releases: the original project's don't have the camera and microphone.
     var updateAvailable: String?
-    static let releasesPage = URL(string: "https://github.com/SamuelRioTz/remotedisplay/releases/latest")!
-    private static let releasesAPI = URL(string: "https://api.github.com/repos/SamuelRioTz/remotedisplay/releases/latest")!
+    static let releasesPage = URL(string: "https://github.com/p-aq/remotedisplay/releases/latest")!
+    private static let releasesAPI = URL(string: "https://api.github.com/repos/p-aq/remotedisplay/releases/latest")!
     private var updateTimer: Timer?
     var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
     var appBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
-    /// "1.0.11 (12)": the app's own build, shown in the window and the menu so a screenshot
-    /// always tells which version is running (the engine's "1.4.9" is RustDesk's number).
-    var versionLabel: String { appBuild.isEmpty ? appVersion : "\(appVersion) (\(appBuild))" }
+    /// "1.0.16-paq.1 (18)": the app's own build, shown in the window and the menu so a
+    /// screenshot always tells which version is running (the engine's "1.4.9" is RustDesk's
+    /// number).
+    var versionLabel: String {
+        let version = Self.displayVersion(appVersion)
+        return appBuild.isEmpty ? version : "\(version) (\(appBuild))"
+    }
+
+    /// The fork's version as people see it, "1.0.16-paq.1" (decision 0035). Info.plist holds
+    /// Apple's numbers-only form, "1.0.16.1".
+    static func displayVersion(_ version: String) -> String {
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { ("0"..."9").contains($0) } })
+        else { return version }
+        return "\(parts[0]).\(parts[1]).\(parts[2])-paq.\(parts[3])"
+    }
     /// Reason the engine CANNOT run on this Mac (architecture,
     /// file permissions, missing binary). While not nil, nothing works.
     var engineProblem: String?
@@ -50,18 +105,60 @@ final class ServerController {
     /// straight from the DMG): the bundle path is temporary and the LaunchAgent will stop starting.
     var translocated: Bool { Bundle.main.bundlePath.contains("/AppTranslocation/") }
 
-    var isReady: Bool { serviceRunning && screenOK && accessibilityOK }
+    /// Another program that listens on the service port too, by name, while the engine
+    /// runs; nil when none does. The engine lets a second listener share its port
+    /// (SO_REUSEPORT), and the one that bound last takes the connections. Beside the
+    /// original Remote Display Server, whose service no longer stops this one's, both listen
+    /// on 21118 (decision 0036).
+    var portSharedWith: String?
+
+    var isReady: Bool { serviceRunning && screenOK && accessibilityOK && portSharedWith == nil }
     var missingCount: Int {
         (serviceRunning ? 0 : 1) + (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1) + (passwordSet ? 0 : 1)
     }
     var statusLine: String {
         if engineProblem != nil { return "Cannot run on this Mac" }
         if !serviceRunning { return "Stopped" }
+        if let other = portSharedWith {
+            return "Running · \(other) also listens on port \(Self.port): turn its service off"
+        }
         let perms = (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1)
         if perms > 0 { return "Running · \(perms) permission\(perms == 1 ? "" : "s") missing" }
         if !passwordSet { return "Running · no password set" }
         if let ip = lanIP { return "Ready · \(ip):\(Self.port)" }
         return "Ready"
+    }
+
+    /// The name of the controller at `peer`, on one line; nil until it logs in, or when the
+    /// engine doesn't write the sessions file.
+    func controllerName(_ peer: String) -> String? {
+        // The controller chose it: no control or format characters (a right-to-left override
+        // would reorder the menu's line, zero-width ones would show nothing), except the
+        // joiner inside emoji; whitespace becomes single spaces.
+        let visible = sessionNames[peer]?.unicodeScalars.filter {
+            $0.properties.isWhitespace || $0 == "\u{200D}"
+                || ![.control, .format].contains($0.properties.generalCategory)
+        }
+        let name = visible.map { String(String.UnicodeScalarView($0)) }?
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return name?.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) == true ? name : nil
+    }
+
+    /// The menu's line for the sessions: who is connected, plus the number of sessions when
+    /// the names don't account for them all; only the number while no one is named.
+    var sessionsLine: String? {
+        guard !sessions.isEmpty else { return nil }
+        var names: [String] = []
+        for name in sessions.compactMap(controllerName) where !names.contains(name) { names.append(name) }
+        guard let first = names.first else {
+            return "\(sessions.count) active session\(sessions.count == 1 ? "" : "s")"
+        }
+        let who = switch names.count {
+        case 1: "\(first) is connected"
+        case 2: "\(first) and \(names[1]) are connected"
+        default: "\(first) and \(names.count - 1) others are connected"
+        }
+        return sessions.count > names.count ? "\(who) · \(sessions.count) sessions" : who
     }
 
     private var timer: Timer?
@@ -95,13 +192,19 @@ final class ServerController {
         if menuOpen { deferredWhileMenuOpen.append(block) } else { block() }
     }
 
-    private var enginePath: String { Bundle.main.bundlePath + "/Contents/MacOS/remotedisplayd" }
+    private var enginePath: String { Bundle.main.bundlePath + "/Contents/MacOS/rdmcd" }
     private var agentPlistPath: String { NSHomeDirectory() + "/Library/LaunchAgents/\(Self.agentLabel).plist" }
-    private var logDir: String { NSHomeDirectory() + "/Library/Logs/RemoteDisplayServer" }
-    private var configDir: String { NSHomeDirectory() + "/Library/Preferences/RemoteDisplay" }
-    private var configPath: String { configDir + "/RemoteDisplay2.toml" }
-    private var permsPath: String { NSHomeDirectory() + "/Library/Application Support/remotedisplay-perms.json" }
-    private var mainConfigPath: String { configDir + "/RemoteDisplay.toml" }
+    private var logDir: String { NSHomeDirectory() + "/Library/Logs/RemoteDisplayMCServer" }
+    private var configDir: String { NSHomeDirectory() + "/Library/Preferences/RemoteDisplayMC" }
+    private var configPath: String { configDir + "/RemoteDisplayMC2.toml" }
+    private var permsPath: String { NSHomeDirectory() + "/Library/Application Support/rdmc-perms.json" }
+    private var forwardingPath: String {
+        NSHomeDirectory() + "/Library/Application Support/rdmc-forwarding.json"
+    }
+    private var sessionsPath: String {
+        NSHomeDirectory() + "/Library/Application Support/rdmc-sessions.json"
+    }
+    private var mainConfigPath: String { configDir + "/RemoteDisplayMC.toml" }
     private var guiDomain: String { "gui/\(getuid())" }
 
     private let serverlessConfig = """
@@ -126,9 +229,48 @@ final class ServerController {
     // MARK: - Lifecycle
 
     func start() {
+        // Read at launch, while the file on disk is still the one running: root's driver check pins this team.
+        NSLog("[remotedisplay] own team: %@", DriverInstallCommand.ownTeam ?? "none (ad hoc)")
         engineProblem = Self.checkEngine(at: enginePath)
         if let problem = engineProblem { NSLog("[remotedisplay] engine problem: %@", problem) }
         engineVersion = readEngineVersion()
+        cameraExtension.onChange = { [weak self] state, error in
+            // macOS answers whenever it likes, possibly while the menu is open (menuOpenSince).
+            self?.whenMenuClosed {
+                guard let self else { return }
+                if let error {
+                    self.cameraError = error
+                } else if self.cameraState != state, state != .working {
+                    // macOS moved on from the failure, as when an admin allows it later.
+                    self.cameraError = nil
+                }
+                // Allowed by an admin while the engine ran: a new device, as after an update.
+                if self.cameraState == .awaitingApproval && state == .installed {
+                    self.restartEngineForNewCamera("allowed")
+                }
+                if state == .installed, self.cameraState != .installed { self.cameraInstalledAt = Date() }
+                if state != .installed { self.cameraInstalledAt = nil }
+                if self.cameraState != state { self.cameraState = state }
+            }
+        }
+        cameraExtension.onFailure = { [weak self] line in
+            DispatchQueue.main.async { self?.trace(line) }
+        }
+        cameraExtension.onReplaced = { [weak self] in
+            self?.whenMenuClosed {
+                guard let self else { return }
+                self.cameraUpdated = true
+                UserDefaults.standard.set(true, forKey: Self.cameraUpdatedKey)
+                self.restartEngineForNewCamera("updated")
+            }
+        }
+        microphoneDriver.onChange = { [weak self] state, error in
+            self?.whenMenuClosed {
+                guard let self else { return }
+                if self.microphoneState != state { self.microphoneState = state }
+                if let error { self.microphoneError = error }
+            }
+        }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -178,16 +320,27 @@ final class ServerController {
         // so a 2s connect-probe kept the Mac awake forever and churned the engine's
         // connection handler (`Input thread exited` every 2s).
         serviceRunning = processRunning()
-        if let (s, a) = readEnginePerms() {
+        portSharedWith = serviceRunning ? otherListener() : nil
+        if let (s, a, f) = readEnginePerms() {
             screenOK = s
             accessibilityOK = a
+            if let p = pendingDeviceForward, p.value != f, Date() < p.until {
+                deviceForwardOn = p.value
+            } else {
+                pendingDeviceForward = nil
+                deviceForwardOn = f
+            }
         } else {
             screenOK = Permissions.screenRecording()
             accessibilityOK = Permissions.accessibility()
         }
+        // A file left behind by a stopped engine names no one.
+        let forwarding = serviceRunning ? readForwarding() : [:]
+        cameraSender = forwarding["camera"]
+        microphoneSender = forwarding["microphone"]
         // TCC caches Screen Recording per process: neither the already-running engine
         // nor this app sees a permission just granted. While something's missing, ask a
-        // FRESH process (`remotedisplayd --check-perms`); if it's already granted,
+        // FRESH process (`rdmcd --check-perms`); if it's already granted,
         // restart the engine so it picks it up and show the truth right away.
         if serviceRunning && (!screenOK || !accessibilityOK), let fresh = probePerms() {
             let newlyGranted = (fresh.screen && !screenOK) || (fresh.accessibility && !accessibilityOK)
@@ -203,6 +356,11 @@ final class ServerController {
         launchAtLogin = SMAppService.mainApp.status == .enabled
         passwordSet = readPasswordSet()
         sessions = serviceRunning ? readSessions() : []
+        // Like the forwarding file: a file left behind by a stopped engine names no one.
+        sessionNames = serviceRunning ? readSessionNames() : [:]
+        cameraExtension.refresh()
+        microphoneDriver.refresh()
+        refreshCameraFeeder()
 
         // If a permission flipped from NO to YES, restart the engine so it starts with
         // the permission already in effect.
@@ -216,6 +374,21 @@ final class ServerController {
         checkLocalNetwork()
         ensureDesiredState()
         firstRefresh = false
+    }
+
+    /// Asks Remote Display Camera who feeds it, once it has been installed for 5 s
+    /// (CoreMediaIO is left alone before that, see `cameraInstalledAt`), and names the
+    /// program when it isn't the engine.
+    private func refreshCameraFeeder() {
+        var other: String?
+        if cameraState == .installed, let since = cameraInstalledAt, Date().timeIntervalSince(since) >= 5,
+           let pid = CameraFeeder.pid(), pid != enginePid() {
+            other = CameraFeeder.programName(pid)
+        }
+        if other != otherCameraFeeder {
+            NSLog("[remotedisplay] camera feeder other than the engine: %@", other ?? "none")
+            otherCameraFeeder = other
+        }
     }
 
     /// Local-network access is only meaningful while the engine is up (it does the
@@ -241,22 +414,58 @@ final class ServerController {
         }
     }
 
-    private func readEnginePerms() -> (screen: Bool, accessibility: Bool)? {
+    private func readEnginePerms() -> (screen: Bool, accessibility: Bool, deviceForward: Bool)? {
         guard let data = FileManager.default.contents(atPath: permsPath),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Bool]
         else { return nil }
-        return (obj["screen"] ?? false, obj["accessibility"] ?? false)
+        return (obj["screen"] ?? false, obj["accessibility"] ?? false, obj["device_forward"] ?? false)
+    }
+
+    /// Who sends which device: {"camera": "<controller>", "microphone": "<controller>"};
+    /// strings, unlike the perms file.
+    private func readForwarding() -> [String: String] {
+        guard let data = FileManager.default.contents(atPath: forwardingPath),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String]
+        else { return [:] }
+        return obj
+    }
+
+    /// Who is connected: {"192.168.1.245:37911": "<controller>"}, keyed as `peerAddress`
+    /// writes lsof's peers.
+    private func readSessionNames() -> [String: String] {
+        guard let data = FileManager.default.contents(atPath: sessionsPath),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String]
+        else { return [:] }
+        return obj
     }
 
     private func processRunning() -> Bool { enginePid() != nil }
 
     /// The engine as launchd runs it: the bundled binary with exactly `--server`.
     /// Anchored so that shells or scripts merely mentioning the name do not match.
-    private static let enginePattern = "/Contents/MacOS/remotedisplayd --server$"
+    private static let enginePattern = "/Contents/MacOS/rdmcd --server$"
 
     private func enginePid() -> Int32? {
         let out = run("/usr/bin/pgrep", ["-f", Self.enginePattern])
         return out.split(separator: "\n").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }.first
+    }
+
+    /// The first process other than the engine that listens on the service port, by name
+    /// (lsof -F pc prints a "p<pid>" line, then a "c<command>" line, per process). lsof
+    /// sees only this user's processes, which is where another server's engine runs.
+    private func otherListener() -> String? {
+        guard let own = enginePid() else { return nil }
+        let out = run("/usr/sbin/lsof", ["-nP", "-iTCP:\(Self.port)", "-sTCP:LISTEN", "-F", "pc"])
+        var pid: Int32?
+        for line in out.split(separator: "\n") {
+            if line.hasPrefix("p") {
+                pid = Int32(line.dropFirst())
+            } else if line.hasPrefix("c"), let p = pid, p != own {
+                let command = String(line.dropFirst())
+                return command == "remotedisplayd" ? "Remote Display Server" : command
+            }
+        }
+        return nil
     }
 
     /// Established TCP connections of the engine on the service port → peers.
@@ -270,14 +479,34 @@ final class ServerController {
             guard let arrow = s.range(of: "->") else { continue }
             let local = s[..<arrow.lowerBound]
             guard local.hasSuffix(":\(Self.port)") else { continue }
-            var peer = String(s[arrow.upperBound...])
-            peer = peer.replacingOccurrences(of: "[::ffff:", with: "").replacingOccurrences(of: "]", with: "")
+            let peer = Self.peerAddress(String(s[arrow.upperBound...]))
             if !peers.contains(peer) { peers.append(peer) }
         }
         return peers
     }
 
-    /// `password = '...'` non-empty in RemoteDisplay.toml (the engine stores it encrypted).
+    /// A peer as lsof prints it, in the form the engine's rdmc-sessions.json names
+    /// it: "192.168.1.245:37911" for IPv4 and IPv4-mapped IPv6 (as the engine's
+    /// `try_into_v4`), "[fd7a:115c:a1e0::5]:41000" for other IPv6. Link-local addresses lose
+    /// the scope macOS embeds in them: lsof prints fe80::1 on interface 4 as fe80:4::1.
+    static func peerAddress(_ peer: String) -> String {
+        guard peer.hasPrefix("["), let close = peer.lastIndex(of: "]") else { return peer }
+        let port = peer[peer.index(after: close)...]
+        var raw = in6_addr()
+        guard inet_pton(AF_INET6, String(peer[peer.index(after: peer.startIndex)..<close]), &raw) == 1
+        else { return peer }
+        var b = withUnsafeBytes(of: raw) { Array($0) }
+        let loopback = b == [UInt8](repeating: 0, count: 15) + [1]
+        if !loopback, b[..<10].allSatisfy({ $0 == 0 }), b[10] == b[11], b[10] == 0 || b[10] == 0xff {
+            return "\(b[12]).\(b[13]).\(b[14]).\(b[15])\(port)"
+        }
+        if b[0] == 0xfe, b[1] & 0xc0 == 0x80 { b[2] = 0; b[3] = 0 }
+        var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, b, &text, socklen_t(text.count)) != nil else { return peer }
+        return "[\(String(cString: text))]\(port)"
+    }
+
+    /// `password = '...'` non-empty in RemoteDisplayMC.toml (the engine stores it encrypted).
     private func readPasswordSet() -> Bool {
         guard let s = try? String(contentsOfFile: mainConfigPath, encoding: .utf8) else { return false }
         for line in s.split(separator: "\n") {
@@ -404,7 +633,7 @@ final class ServerController {
         #endif
         if archs.contains(want) { return nil }
         if archs.contains(want == cpuArm64 ? cpuX86_64 : cpuArm64) {
-            return "This build of Remote Display Server only runs on \(other) Macs; this Mac is \(wantName)."
+            return "This build of Remote Display MC Server only runs on \(other) Macs; this Mac is \(wantName)."
         }
         return "The engine (\(name)) is built for another CPU architecture."
     }
@@ -437,8 +666,8 @@ final class ServerController {
             ensureConfig()
             writeAgentPlist()
             // Avoid a double bind of port 21118 / the IPC socket with the legacy
-            // headless path (install-host.sh, label app.remotedisplay.engine).
-            runLaunchctl(["bootout", "\(guiDomain)/app.remotedisplay.engine"])
+            // headless path (install-host.sh, label io.github.p-aq.rdmc.engine).
+            runLaunchctl(["bootout", "\(guiDomain)/io.github.p-aq.rdmc.engine"])
             runLaunchctl(["bootout", "\(guiDomain)/\(Self.agentLabel)"])
             let rc = runLaunchctl(["bootstrap", guiDomain, agentPlistPath])
             if rc != 0 { runLaunchctl(["load", "-w", agentPlistPath]) }
@@ -446,6 +675,7 @@ final class ServerController {
             runLaunchctl(["bootout", "\(guiDomain)/\(Self.agentLabel)"])
             pkillEngine() // engine (if launchd did not have it) and its helpers
             try? FileManager.default.removeItem(atPath: agentPlistPath)
+            forgetSessions()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.refresh() }
     }
@@ -477,6 +707,13 @@ final class ServerController {
         }
         pkillHelpers()
         trace("quit: engine \(processRunning() ? "STILL RUNNING" : "stopped") after \(waited / 4) s")
+        if !processRunning() { forgetSessions() }
+    }
+
+    /// Who was connected stays in the engine's last rdmc-sessions.json once it
+    /// stops; a stopped engine has no sessions, so the file goes with it.
+    private func forgetSessions() {
+        try? FileManager.default.removeItem(atPath: sessionsPath)
     }
 
     private var quitting = false
@@ -504,6 +741,8 @@ final class ServerController {
         runLaunchctl(["bootstrap", guiDomain, agentPlistPath])
     }
 
+    /// AssociatedBundleIdentifiers: macOS's background-item notification and Login Items
+    /// name the app, Remote Display MC Server, instead of "rdmcd".
     private func writeAgentPlist() {
         try? FileManager.default.createDirectory(atPath: NSHomeDirectory() + "/Library/LaunchAgents", withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
@@ -513,6 +752,7 @@ final class ServerController {
         <plist version="1.0">
         <dict>
             <key>Label</key><string>\(Self.agentLabel)</string>
+            <key>AssociatedBundleIdentifiers</key><array><string>io.github.p-aq.rdmc.server</string></array>
             <key>ProgramArguments</key>
             <array>
                 <string>\(enginePath)</string>
@@ -541,11 +781,11 @@ final class ServerController {
         pkillHelpers()
     }
 
-    /// The engine spawns helper processes from the same bundle (`remotedisplayd
+    /// The engine spawns helper processes from the same bundle (`rdmcd
     /// --cm-no-ui`, the connection manager, once a client has connected) that outlive it
     /// when the service is stopped or the app quits. Left behind, they keep the bundle
     /// "in use" (Finder refuses to replace the app) and hold the old version's code.
-    private static let helperPattern = "/Contents/MacOS/remotedisplayd --(cm|cm-no-ui)"
+    private static let helperPattern = "/Contents/MacOS/rdmcd --(cm|cm-no-ui)"
 
     private func pkillHelpers() {
         // The connection manager ignores SIGTERM (a 1.0.7 one survived two of them on
@@ -577,7 +817,7 @@ final class ServerController {
         var req = URLRequest(url: Self.releasesAPI)
         req.timeoutInterval = 10
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("RemoteDisplayServer/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("RemoteDisplayMCServer/\(appVersion)", forHTTPHeaderField: "User-Agent")
         let current = appVersion
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             guard let data,
@@ -589,13 +829,15 @@ final class ServerController {
         }.resume()
     }
 
-    /// "1.0.3" is newer than "1.0.2"; compares up to three numeric parts.
+    /// "1.0.3" is newer than "1.0.2"; compares up to four numeric parts, the fourth being the
+    /// fork's release (decision 0035): 1.0.16 < 1.0.16-paq.1 (Info.plist's 1.0.16.1) <
+    /// 1.0.16-paq.2 < 1.0.17.
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         func parts(_ v: String) -> [Int] {
             v.split(separator: "+").first.map(String.init)?.split(separator: ".").map { Int($0.filter(\.isNumber)) ?? 0 } ?? []
         }
         let a = parts(candidate), b = parts(current)
-        for i in 0..<3 {
+        for i in 0..<4 {
             let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
             if x != y { return x > y }
         }
@@ -692,6 +934,92 @@ final class ServerController {
                 self.refresh()
                 completion(ok, msg)
             }
+        }
+    }
+
+    // MARK: - Camera and microphone sharing
+
+    /// The owner's switch (decision 0009). `--set-device-forward` talks IPC to the
+    /// running engine, like the password; the engine reports the result back through
+    /// rdmc-perms.json.
+    func setDeviceForward(_ on: Bool) {
+        if let problem = engineProblem {
+            lastError = problem
+            return
+        }
+        guard serviceRunning else {
+            lastError = "Turn the service on first: the running engine keeps this setting."
+            return
+        }
+        pendingDeviceForward = (on, Date().addingTimeInterval(10))
+        deviceForwardOn = on
+        let path = enginePath
+        DispatchQueue.global().async {
+            let r = Self.runProcess(path, ["--set-device-forward", on ? "on" : "off"], timeout: 15, mergeStderr: true)
+            DispatchQueue.main.async {
+                if !r.output.contains("Done!") {
+                    self.pendingDeviceForward = nil
+                    self.lastError = r.failure ?? "Could not change camera and microphone sharing."
+                }
+                self.refresh()
+            }
+        }
+    }
+
+    /// Setup's Install… for Camera. macOS then wants an admin to allow it in System Settings.
+    func installCamera() {
+        cameraError = nil
+        cameraExtension.install()
+    }
+
+    /// The owner has read that the camera was updated (Setup's OK).
+    func dismissCameraUpdated() {
+        cameraUpdated = false
+        UserDefaults.standard.removeObject(forKey: Self.cameraUpdatedKey)
+    }
+
+    /// CoreMediaIO doesn't reliably tell a process that already uses it about a camera that
+    /// appears later: after an extension update the running engine, Photo Booth and Safari
+    /// all lost Remote Display Camera, while a fresh process saw it (camera session,
+    /// 2026-11-21; decision 0033, option A). So once the device is new, the engine starts
+    /// over, a few seconds later, when macOS has published it. A controller reconnects by
+    /// itself; any camera forward had already stopped with the old device.
+    private func restartEngineForNewCamera(_ why: String) {
+        // One restart for an update that an admin also allowed.
+        guard !cameraRestartScheduled else { return }
+        cameraRestartScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            // restartEngine() blocks the main thread while the engine puts the displays
+            // back, so not while the menu is open; and asks for the engine afresh, as
+            // `serviceRunning` isn't updated while the menu is open.
+            self?.whenMenuClosed {
+                guard let self else { return }
+                self.cameraRestartScheduled = false
+                guard !self.quitting, self.processRunning() else { return }
+                self.trace("camera extension \(why): restarting the engine")
+                self.restartEngine()
+            }
+        }
+    }
+    @ObservationIgnored private var cameraRestartScheduled = false
+
+    /// Setup's Install… for Microphone: one admin prompt, then the device is there.
+    func installMicrophone() {
+        microphoneError = nil
+        microphoneDriver.install()
+    }
+
+    /// Remove camera and microphone (spec, Packaging): deactivates the camera extension
+    /// and deletes the microphone's driver, whichever of them is there.
+    func removeCameraAndMicrophone() {
+        if [.installed, .awaitingApproval].contains(cameraState) {
+            cameraError = nil
+            dismissCameraUpdated()  // a later install isn't an update
+            cameraExtension.remove()
+        }
+        if [.installed, .outdated].contains(microphoneState) {
+            microphoneError = nil
+            microphoneDriver.remove()
         }
     }
 

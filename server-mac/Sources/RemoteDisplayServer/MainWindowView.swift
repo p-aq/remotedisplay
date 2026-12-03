@@ -11,6 +11,7 @@ struct MainWindowView: View {
     @State private var passwordOK = false
     @State private var saving = false
     @State private var copied: String?
+    @State private var confirmRemove = false
 
     var body: some View {
         Form {
@@ -39,7 +40,7 @@ struct MainWindowView: View {
                         .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("Remote Display Server").font(.system(size: 17, weight: .semibold))
+                        Text("Remote Display MC Server").font(.system(size: 17, weight: .semibold))
                         Text(c.versionLabel).font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 6) {
@@ -67,7 +68,7 @@ struct MainWindowView: View {
                 Label(problem, systemImage: "exclamationmark.octagon.fill")
                     .font(.system(size: 12.5)).foregroundStyle(.red)
             } else if c.translocated {
-                Label("Running from a temporary location. Move Remote Display Server to the Applications folder with the Finder and reopen it, or the service will not start after a restart.",
+                Label("Running from a temporary location. Move Remote Display MC Server to the Applications folder with the Finder and reopen it, or the service will not start after a restart.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5)).foregroundStyle(.orange)
             }
@@ -90,6 +91,9 @@ struct MainWindowView: View {
             checkRow(ok: c.passwordSet, title: "Permanent password",
                      detail: c.passwordSet ? "Set — clients use it to connect" : "Clients cannot connect without it",
                      cta: c.passwordSet ? "Change…" : "Set…") { openPasswordSheet() }
+            // Optional, so not counted as to-do: what a controller's camera and microphone need here.
+            cameraRow
+            microphoneRow
         } header: {
             HStack {
                 Text("Setup")
@@ -99,9 +103,101 @@ struct MainWindowView: View {
             }
         } footer: {
             if !c.screenOK || !c.accessibilityOK {
-                Text("Grant… asks macOS; choose “Open System Settings” in its dialog and turn on Remote Display Server. If no dialog appears, tap Grant… again to open the Settings panel. The engine restarts automatically once granted.")
+                Text("Grant… asks macOS; choose “Open System Settings” in its dialog and turn on Remote Display MC Server. If no dialog appears, click Grant… again to open the Settings panel. Once it's granted, the engine restarts: anyone connected drops for a moment and reconnects.")
             }
         }
+    }
+
+    /// Remote Display Camera's state, with what to do next (spec, User experience).
+    private var cameraRow: some View {
+        let approval = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0))
+            ? "General › Login Items & Extensions › Camera Extensions" : "Privacy & Security"
+        let row: (detail: String, cta: String?, action: () -> Void) = switch c.cameraState {
+        case .notBundled: ("Not available in this build", nil, {})
+        case .notInApplications:
+            ("Move Remote Display MC Server to the Applications folder to install it", nil, {})
+        case .notInstalled: ("Lets a controller's camera appear here as Remote Display Camera",
+                             "Install…", { c.installCamera() })
+        case .working: ("Waiting for macOS…", nil, {})
+        // In the live session the same approval also turned on OBS Virtual Camera, waiting in that list.
+        case .awaitingApproval: ("An admin must turn on only Remote Display Camera in System Settings › \(approval)",
+                                 "Open Settings…", { Permissions.openCameraExtensionSettings() })
+        // Updated with the app: apps that were using it lost it (decision 0033, option A).
+        case .installed where c.cameraUpdated:
+            ("Updated · reopen apps that were using Remote Display Camera, such as FaceTime, Zoom or Photo Booth",
+             "OK", { c.dismissCameraUpdated() })
+        case .installed where !c.deviceForwardOn: sharingOffRow
+        case .installed: ("Installed · choose Remote Display Camera in FaceTime, Zoom or any app", nil, {})
+        case .removing: ("Removed · finishes when this Mac restarts", nil, {})
+        }
+        let other = c.otherCameraFeeder.map {
+            "Another program, \($0), is feeding Remote Display Camera · quit it to free the camera"
+        }
+        let warning = c.cameraError ?? other
+        let button = Self.button(row, pastError: c.cameraError, clear: { c.cameraError = nil },
+                                 // Quitting the other program clears its warning; no button goes with it.
+                                 hidden: c.cameraState == .installed && c.cameraError == nil && other != nil)
+        return optionalRow(title: "Camera", detail: warning ?? row.detail,
+                           ok: c.cameraState == .installed && c.deviceForwardOn && warning == nil,
+                           failed: warning != nil, cta: button.cta, action: button.action)
+    }
+
+    /// Remote Display Microphone's state, with what to do next (spec, User experience).
+    private var microphoneRow: some View {
+        let row: (detail: String, cta: String?, action: () -> Void) = switch c.microphoneState {
+        case .notBundled: ("Not available in this build", nil, {})
+        case .notInstalled: ("Lets a controller's microphone appear here as Remote Display Microphone",
+                             "Install…", { c.installMicrophone() })
+        case .outdated: ("Another version is installed", "Update…", { c.installMicrophone() })
+        case .working: ("Waiting for an admin…", nil, {})
+        case .installed where !c.deviceForwardOn: sharingOffRow
+        case .installed: ("Installed · choose Remote Display Microphone in FaceTime, Zoom or any app", nil, {})
+        }
+        let error = c.microphoneError
+        let button = Self.button(row, pastError: error, clear: { c.microphoneError = nil }, hidden: false)
+        return optionalRow(title: "Microphone", detail: error ?? row.detail,
+                           ok: c.microphoneState == .installed && c.deviceForwardOn && error == nil,
+                           failed: error != nil, cta: button.cta, action: button.action)
+    }
+
+    /// A row's button while it shows why a past request failed: the row's own button (OK,
+    /// Turn On, Install…), which also clears the message, or OK to clear it when the row has
+    /// none. The message would otherwise stay until the state changes, for the microphone
+    /// until the next Install or Remove.
+    private static func button(_ row: (detail: String, cta: String?, action: () -> Void),
+                               pastError: String?, clear: @escaping () -> Void,
+                               hidden: Bool) -> (cta: String?, action: () -> Void) {
+        if hidden { return (nil, {}) }
+        guard pastError != nil else { return (row.cta, row.action) }
+        guard let cta = row.cta else { return ("OK", clear) }
+        return (cta, { clear(); row.action() })
+    }
+
+    /// An installed camera or microphone gets nothing from controllers while the owner's
+    /// switch is off (decision 0009), so the row says so and turns it on as Settings' switch
+    /// does, which needs the service running.
+    private var sharingOffRow: (detail: String, cta: String?, action: () -> Void) {
+        ("Installed · turn on sharing to use it", c.serviceRunning ? "Turn On" : nil, { c.setDeviceForward(true) })
+    }
+
+    private func optionalRow(title: String, detail: String, ok: Bool = false, failed: Bool = false,
+                             cta: String? = nil, action: @escaping () -> Void = {}) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "minus.circle")
+                .font(.system(size: 18))
+                .foregroundStyle(ok ? Color.green : Color.secondary.opacity(0.5))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.system(size: 11.5)).foregroundStyle(failed ? .red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if let cta {
+                Button(cta, action: action).buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private func checkRow(ok: Bool, title: String, detail: String,
@@ -140,7 +236,7 @@ struct MainWindowView: View {
             Text("Connect from another device")
         } footer: {
             if c.localNetworkOK == false {
-                Text("Allow… opens System Settings → Privacy & Security → Local Network; turn Remote Display Server on. Until then, connect by typing the address above.")
+                Text("Allow… opens System Settings → Privacy & Security → Local Network; turn Remote Display MC Server on. Until then, connect by typing the address above.")
             } else {
                 Text("Direct connection only — no relay or account. Clients on the same network discover this Mac automatically; otherwise enter the address above.")
             }
@@ -196,7 +292,16 @@ struct MainWindowView: View {
                 ForEach(c.sessions, id: \.self) { peer in
                     HStack {
                         Image(systemName: "laptopcomputer.and.arrow.down").foregroundStyle(.green)
-                        Text(peer).font(.system(size: 13, design: .monospaced))
+                        // A peer the engine hasn't named (still at the password, or an older
+                        // engine) shows its address alone.
+                        if let name = c.controllerName(peer) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(name).font(.system(size: 13, weight: .medium))
+                                Text(peer).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(peer).font(.system(size: 13, design: .monospaced))
+                        }
                         Spacer()
                         Text("connected").font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
@@ -229,6 +334,34 @@ struct MainWindowView: View {
                 Spacer()
                 Text("Password only · direct IP · LAN discovery").foregroundStyle(.secondary)
             }
+            Toggle("Let controllers share their camera and microphone", isOn: Binding(
+                get: { c.deviceForwardOn }, set: { c.setDeviceForward($0) }))
+                .disabled(!c.serviceRunning)
+            let camera = [.installed, .awaitingApproval].contains(c.cameraState)
+            let microphone = [.installed, .outdated].contains(c.microphoneState)
+            if camera || microphone {
+                let devices = camera && microphone ? "Remote Display Camera and Microphone"
+                    : camera ? "Remote Display Camera" : "Remote Display Microphone"
+                HStack {
+                    Text(devices)
+                    Spacer()
+                    Button("Remove Camera and Microphone") { confirmRemove = true }.controlSize(.small)
+                }
+                .confirmationDialog("Remove \(devices)?", isPresented: $confirmRemove, titleVisibility: .visible) {
+                    Button("Remove", role: .destructive) { c.removeCameraAndMicrophone() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    // A camera still waiting for approval isn't in any app yet, and macOS may
+                    // remove it at once; an approved one may finish only at the next restart.
+                    let inUse = c.cameraState == .installed
+                    Text(camera && microphone
+                         ? (inUse ? "Apps that use them, such as FaceTime or Zoom, lose them. The camera may finish uninstalling only when this Mac restarts."
+                                  : "Apps that use the microphone, such as FaceTime or Zoom, lose it.")
+                         : camera ? (inUse ? "Apps that use it, such as FaceTime or Zoom, lose it. It may finish uninstalling only when this Mac restarts."
+                                           : "It's still waiting for approval, so no app uses it yet.")
+                         : "Apps that use it, such as FaceTime or Zoom, lose it.")
+                }
+            }
             if let err = c.lastError {
                 Text(err).font(.caption).foregroundStyle(.red)
             }
@@ -239,30 +372,40 @@ struct MainWindowView: View {
 
     private var aboutSection: some View {
         Section("About") {
-            HStack { Text("Version"); Spacer(); Text("Remote Display Server \(c.versionLabel)").foregroundStyle(.secondary) }
+            HStack { Text("Version"); Spacer(); Text("Remote Display MC Server \(c.versionLabel)").foregroundStyle(.secondary) }
             HStack { Text("Engine"); Spacer(); Text("RustDesk \(c.engineVersion)").foregroundStyle(.secondary) }
             HStack {
                 Text("License")
                 Spacer()
-                Text("AGPL-3.0 · based on RustDesk").foregroundStyle(.secondary)
+                Text("AGPL-3.0 · built on RustDesk").foregroundStyle(.secondary)
             }
+            // AGPL-3.0 §5(a): a modified version says so, with a date (decision 0036).
+            HStack {
+                Text("Modified")
+                Spacer()
+                Text("An independent fork of Remote Display (p-aq), since October 2026").foregroundStyle(.secondary)
+            }
+            // This version's source, not the original's (AGPL-3.0 §6 for the host's own user;
+            // controller users get it from the controller's About, #92).
             HStack {
                 Text("Source code")
                 Spacer()
-                Link("github.com/SamuelRioTz/remotedisplay",
-                     destination: URL(string: "https://github.com/SamuelRioTz/remotedisplay")!)
+                Link("github.com/p-aq/remotedisplay",
+                     destination: URL(string: "https://github.com/p-aq/remotedisplay")!)
+                    .controlSize(.small)
+            }
+            // Questions and bugs go to this fork, not to the original project (#90).
+            HStack {
+                Text("Issues")
+                Spacer()
+                Link("github.com/p-aq/remotedisplay/issues",
+                     destination: URL(string: "https://github.com/p-aq/remotedisplay/issues")!)
                     .controlSize(.small)
             }
             HStack {
-                Text("Website")
+                Text("Original project")
                 Spacer()
-                Link("remotedisplay.app", destination: URL(string: "https://remotedisplay.app")!)
-                    .controlSize(.small)
-            }
-            HStack {
-                Text("Contact")
-                Spacer()
-                Link("info@remotedisplay.app", destination: URL(string: "mailto:info@remotedisplay.app")!)
+                Link("Remote Display", destination: URL(string: "https://remotedisplay.app")!)
                     .controlSize(.small)
             }
             HStack {

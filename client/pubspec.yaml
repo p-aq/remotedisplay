@@ -1,7 +1,7 @@
 name: remotedisplay_client
-description: Remote Display — our own client (new UI) on top of the flutter_hbb engine.
+description: Remote Display MC — our own client (new UI) on top of the flutter_hbb engine.
 publish_to: "none"
-version: 1.0.16+17
+version: 1.0.16-paq.1+18
 
 environment:
   sdk: '^3.1.0'
@@ -28,10 +28,12 @@ dependencies:
   window_manager:
     git:
       url: https://github.com/rustdesk-org/window_manager
+      ref: cf4aef0512092fad9344a27ffe1c47ad83269dfc
   desktop_multi_window:
     git:
       url: https://github.com/rustdesk-org/rustdesk_desktop_multi_window
-  # Deep links on mobile (remotedisplay://connection/new/<host>?password=…) — same
+      ref: cddc2e64f8fefce4f80db87b20bcda2dd019bed6
+  # Deep links on mobile (rdmc://connection/new/<host>?password=…) — same
   # source as flutter_hbb's to avoid duplicating the resolution.
   uni_links:
     git:

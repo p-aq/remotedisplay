@@ -20,7 +20,7 @@ const String kClientEventCloseWindow = 'remotedisplay_close_window';
 /// Session window title; includes the display when known (window-per-
 /// monitor: knowing which window shows which screen).
 String sessionWindowTitle(String peerId, [int? display]) => display == null
-    ? '$peerId · Remote Display'
+    ? '$peerId · Remote Display MC'
     : display == kAllDisplayValue
-        ? '$peerId · All displays · Remote Display'
-        : '$peerId · Display ${display + 1} · Remote Display';
+        ? '$peerId · All displays · Remote Display MC'
+        : '$peerId · Display ${display + 1} · Remote Display MC';

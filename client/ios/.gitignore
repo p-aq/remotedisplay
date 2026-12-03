@@ -18,6 +18,8 @@ Flutter/App.framework
 Flutter/Flutter.framework
 Flutter/Flutter.podspec
 Flutter/Generated.xcconfig
+# The signing team (DEVELOPMENT_TEAM), private: tools/build-ios.sh writes it.
+Flutter/Signing.xcconfig
 Flutter/ephemeral/
 Flutter/app.flx
 Flutter/app.zip

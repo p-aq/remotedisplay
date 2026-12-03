@@ -14,11 +14,27 @@ struct StatusMenu: View {
         if c.serviceRunning, let ts = c.tailscaleIP {
             Text("Tailscale  \(ts):\(String(ServerController.port))")
         }
-        if c.serviceRunning && !c.sessions.isEmpty {
-            Text("\(c.sessions.count) active session\(c.sessions.count == 1 ? "" : "s")")
+        if c.serviceRunning, let line = c.sessionsLine {
+            Text(line)
+        }
+        if let sender = c.cameraSender {
+            Label("Camera from \(sender)", systemImage: "video.fill")
+        }
+        if c.cameraUpdated && c.cameraState == .installed {
+            // Opens Setup, where the Camera row says the same and OK dismisses it.
+            Button("Remote Display Camera was updated: reopen apps that use it…") {
+                AppDelegate.shared?.showMainWindow()
+            }
+        }
+        if let other = c.otherCameraFeeder {
+            Label("Another program, \(other), is feeding Remote Display Camera · quit it to free the camera",
+                  systemImage: "exclamationmark.triangle.fill")
+        }
+        if let sender = c.microphoneSender {
+            Label("Microphone from \(sender)", systemImage: "mic.fill")
         }
         Divider()
-        Button("Open Remote Display Server…") { AppDelegate.shared?.showMainWindow() }
+        Button("Open Remote Display MC Server…") { AppDelegate.shared?.showMainWindow() }
             .keyboardShortcut("o")
         Divider()
         Toggle("Service Active", isOn: Binding(
@@ -26,9 +42,9 @@ struct StatusMenu: View {
         Toggle("Open at Login", isOn: Binding(
             get: { c.launchAtLogin }, set: { c.setLaunchAtLogin($0) }))
         Divider()
-        Button("Quit Remote Display Server") { NSApp.terminate(nil) }
+        Button("Quit Remote Display MC Server") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
         Divider()
-        Text("Remote Display Server \(c.versionLabel)")
+        Text("Remote Display MC Server \(c.versionLabel)")
     }
 }

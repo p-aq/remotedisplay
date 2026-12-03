@@ -1,13 +1,16 @@
 # Security policy
 
-Remote Display gives remote control of a computer, so please handle vulnerabilities
+Remote Display MC gives remote control of a computer, so please handle vulnerabilities
 privately.
 
 ## Reporting a vulnerability
 
-Email **info@remotedisplay.app** with a description of the problem, the affected
-version (client and host), and steps to reproduce. Please do not open a public GitHub
-issue for security problems. You should get an acknowledgement within a few days; the
+Report it privately through GitHub: this repository's **Security** tab, **Report a
+vulnerability**, with a description of the problem, the affected version (client and
+host), and steps to reproduce. If that isn't offered, open an issue that asks for a private
+contact, without details. Please do not open a public GitHub issue that describes the
+problem. This fork's problems are not the original Remote Display's: don't send them to its
+author. You should get an acknowledgement within a few days; the
 fix ships in the next release and the report is credited in the release notes unless
 you prefer otherwise.
 

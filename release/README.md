@@ -1,12 +1,22 @@
-# release/ — Remote Display binaries
+# release/ — Remote Display MC binaries
 
-> **Current version: 1.0.16** (source of truth: `version:` in `client/pubspec.yaml`; it's
-> reflected here, in the main README, and in the `v<version>` tag).
+> **Current version: 1.0.16-paq.1**, build 18 (source of truth: `version:` in
+> `client/pubspec.yaml`, `1.0.16-paq.1+18`; it's reflected here, in `server-mac/Info.plist`,
+> and in the `v<version>` tag).
+>
+> **The fork's versions** (decision 0035): `X.Y.Z-paq.N`, where X.Y.Z is the original's
+> release the fork builds on and N counts the fork's releases on it, from 1. Apple's bundle
+> versions, which take only numbers, get `X.Y.Z.N` (`1.0.16.1`; Flutter makes it for the
+> client's macOS and iOS bundles). Windows' numeric file version is `X.Y.Z.B` (`1.0.16.18`).
+> Both apps show `1.0.16-paq.1 (18)`. Builds installed as 1.0.16 (17) don't see
+> 1.0.16-paq.N as an update: update them by hand once.
 >
 > **Version bump**: only when explicitly requested. When requested, the number changes
-> in `client/pubspec.yaml` (`version: X.Y.Z+N`), in the main README and in this line, and
-> the next release uses the new tag. If not requested, the current version is reused (the
-> artifacts are re-uploaded/updated to the existing Release with `--clobber`).
+> in `client/pubspec.yaml` (`version: X.Y.Z-paq.N+B`, B the build number, always one more),
+> in `server-mac/Info.plist` (`CFBundleShortVersionString` `X.Y.Z.N`, `CFBundleVersion` B;
+> `release-mac.sh` stops if they don't match) and in this line, and the next release uses
+> the new tag. If not requested, the current version is reused (the artifacts are
+> re-uploaded/updated to the existing Release with `--clobber`).
 
 Binaries go to **GitHub Releases** of the (private) repo, tag `v<version>`. No
 binaries in git (`release/out/` is in .gitignore).
@@ -15,19 +25,21 @@ binaries in git (`release/out/` is in .gitignore).
 
 | Artifact | Built on | Command |
 |---|---|---|
-| `RemoteDisplay-Setup-<ver>.exe` (Inno) + `RemoteDisplay-<ver>-windows-x64-portable.zip` | Windows PC | `release/release-windows.ps1 -Upload` |
-| `RemoteDisplay-<ver>-android-arm64.apk` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-<ver>-macos-client.dmg` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-Server-<ver>-macos.dmg` | Mac | `release/release-mac.sh` |
-| `RemoteDisplay-<ver>-ios.ipa` | Mac | `release/release-mac.sh` |
+| `RDMC-Setup-<ver>.exe` (Inno) + `RDMC-<ver>-windows-x64-portable.zip` | Windows PC | `release/release-windows.ps1 -Upload` |
+| `RDMC-<ver>-android-arm64.apk` | Mac | `release/release-mac.sh` |
+| `RDMC-<ver>-macos-client.dmg` | Mac | `release/release-mac.sh` |
+| `RDMC-Server-<ver>-macos.dmg` | Mac | `release/release-mac.sh` |
+| `RDMC-<ver>-ios.ipa` | Mac | `release/release-mac.sh` |
 
 ## Full release flow
 
-1. Bump `version:` in `client/pubspec.yaml` and in the main README, commit+push.
+1. Bump `version:` in `client/pubspec.yaml` and the two versions in `server-mac/Info.plist`,
+   commit+push.
 2. **Windows PC**: `powershell -ExecutionPolicy Bypass -File release/release-windows.ps1 -Upload`
    (builds, validates, creates the `v<ver>` Release and uploads zip+installer). Over a
    non-interactive SSH session `gh` on the PC may be unauthenticated (401): then fetch the
-   two files from `release\out` with `scp` and upload them from the Mac (`gh release upload`).
+   two files from `release\out` with `scp` and upload them from the Mac
+   (`gh release upload v<ver> <files> --repo p-aq/remotedisplay`).
    Requires an up-to-date engine DLL (`engine/rustdesk/target/release/librustdesk.dll`,
    recipe in `tools/README.md`).
 3. **Mac** (run by the Mac's Claude or Sam; codesign needs the graphical session):
@@ -40,8 +52,14 @@ binaries in git (`release/out/` is in .gitignore).
    the server DMG. Xcode 27 notes (2026-10-06): deployment targets must be ≥ 12.0 (macOS) / 15.0 (iOS),
    set in the two Podfiles and Runner projects; the client dylib is linked unstripped and stripped with
    Xcode's `strip -x` (rustc's strip mis-aligns the LINKEDIT string pool and Xcode 27's `ld` refuses it).
-   The Mac ALREADY has `gh` authenticated (`SamuelRioTz`), so it uploads directly — step 4 (fetch
-   from Windows) is only an alternative if the Mac didn't have `gh`.
+   The Mac's `gh` must be authenticated as an account that can publish to the release repo
+   (`RD_RELEASE_REPO`, by default `p-aq/remotedisplay`); then it uploads directly — step 4 (fetch
+   from Windows) is only an alternative if it can't. All three scripts publish to the same repo,
+   and the one that creates the `v<ver>` release tags the commit it built (`--target`), so the
+   release's source archives match its binaries: build from a pushed commit, and from the same
+   commit on both machines. They stop when `v<ver>` already names another commit: this fork
+   inherited the original's tags up to `v1.0.16`, so its releases need versions of their own
+   (`1.0.16-paq.N`, decision 0035).
    With the Developer ID identity present the two DMGs come out notarized and stapled
    (about 2–5 minutes per submission; `--skip-notarize` for a quick local build).
    - Server's `ENGINE_BIN`: defaults to `engine/rustdesk/target/release/rustdesk` (the monorepo's
@@ -51,9 +69,31 @@ binaries in git (`release/out/` is in .gitignore).
 
 ## Signing and notarization (Mac)
 
-- Identity: `server-mac/sign-identity.sh` picks the personal team's (K45698KZ4W)
-  *Developer ID Application* certificate, else its *Apple Development* one. Never another
-  team's certificate.
+- Team: `server-mac/team-id.sh` says which Apple team signs:
+  - `RD_TEAM_ID` from the environment (also inside `release-mac.sh`, which sources `signing.env`);
+  - else from `~/.config/remotedisplay/signing.env`;
+  - else none, and the builds are signed ad hoc.
+
+  The team goes in `signing.env` and is never committed (decision 0036). The Makefile and
+  `release-mac.sh` pass it on: it goes into the server's designated requirement and its
+  entitlements. A `SIGN_ID=` override with another team's certificate would break that
+  requirement: `make sign` then fails at its `codesign --verify -v`.
+  iOS takes the same team: `tools/build-ios.sh` writes it to `client/ios/Flutter/Signing.xcconfig`
+  (`DEVELOPMENT_TEAM`, ignored by git), which the Xcode project includes. Opening the project in
+  Xcode without that file leaves the team unset there.
+- Identity: `server-mac/sign-identity.sh` picks that team's *Developer ID Application*
+  certificate, else its *Apple Development* one. Never another team's certificate.
+- `signing.env` (mode 600, sourced by `release-mac.sh`) holds:
+  - `RD_TEAM_ID`;
+  - `RD_SIGNING_KEYCHAIN` and `RD_SIGNING_KEYCHAIN_PASSWORD`, for a dedicated keychain;
+  - `RD_NOTARY_PROFILE`, by default `remotedisplay-notary`;
+  - `RD_SERVER_PROFILE` and `RD_CAMERA_PROFILE`: the Developer ID provisioning profiles for
+    `io.github.p-aq.rdmc.server` and `io.github.p-aq.rdmc.server.camera`. Without both, the
+    server ships without the camera extension;
+  - `RD_RELEASE_REPO`, by default `p-aq/remotedisplay`, where `--upload` publishes (the Windows
+    scripts take the same variable, or `-Repo`). The apps' update checks are compiled in
+    (`client/lib/update_check.dart`, `server-mac/.../ServerController.swift`): publishing
+    elsewhere means changing those too.
 - The Developer ID identity is kept in a dedicated keychain,
   `~/Library/Keychains/remotedisplay-signing.keychain-db`, unlocked for `codesign` without
   prompts (`security set-key-partition-list`) and listed in the user search list. Its
@@ -74,13 +114,13 @@ binaries in git (`release/out/` is in .gitignore).
 
 ## Installing the IPA on the iPad/iPhone
 
-The `.ipa` is signed with the development certificate (team K45698KZ4W) — Sam's
-devices are already in the profile. From the Mac, with the device connected
+The `.ipa` is signed with the signing team's development certificate: the device has to be
+in that team's development profile. From the Mac, with the device connected
 and unlocked:
 
 ```sh
 xcrun devicectl list devices            # UDID
-xcrun devicectl device install app --device <UDID> RemoteDisplay-<ver>-ios.ipa
+xcrun devicectl device install app --device <UDID> RDMC-<ver>-ios.ipa
 ```
 
 (Also: drag it onto the device in Finder, or Apple Configurator.)
@@ -89,8 +129,8 @@ The development signature expires: reinstall when the profile lapses.
 ## Notes
 
 - The Windows portable ZIP runs from any folder without installing; the config
-  lives in `%APPDATA%\RemoteDisplay` (older 0.x builds used `%APPDATA%\RustDesk`; that folder can be deleted).
+  lives in `%APPDATA%\RemoteDisplayMC` (the original Remote Display's is `%APPDATA%\RemoteDisplay`).
 - Installer validated with silent install/uninstall (`/VERYSILENT`).
-- `gh` must point at THIS repo: the repo is a fork of rustdesk/rustdesk and unconfigured
-  `gh` resolves to the parent. It's already fixed with `gh repo set-default
-  SamuelRioTz/remotedisplay` (if it gets recloned, run it again).
+- The release scripts pass `--repo` to every `gh release` call. For other `gh` commands, point
+  `gh` at this repo: it's a fork, and unconfigured `gh` resolves to the parent
+  (`gh repo set-default p-aq/remotedisplay`; run it again after a reclone).

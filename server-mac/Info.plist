@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>app.remotedisplay.server</string>
+    <string>io.github.p-aq.rdmc.server</string>
     <key>CFBundleExecutable</key>
     <string>RemoteDisplayServer</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleName</key>
-    <string>Remote Display Server</string>
+    <string>Remote Display MC Server</string>
     <key>CFBundleDisplayName</key>
-    <string>Remote Display Server</string>
+    <string>Remote Display MC Server</string>
     <!-- Only CFBundleIconFile (classic icns). CFBundleIconName is for asset
          catalog icons (Assets.car), which this bundle does NOT have: on macOS 26 that
          key made System Settings render the icon as pixel noise. -->
@@ -22,9 +22,10 @@
         <string>MacOSX</string>
     </array>
     <key>CFBundleVersion</key>
-    <string>17</string>
+    <string>18</string>
+    <!-- Apple's numbers-only form of 1.0.16-paq.1 (decision 0035). -->
     <key>CFBundleShortVersionString</key>
-    <string>1.0.16</string>
+    <string>1.0.16.1</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSPrincipalClass</key>
@@ -34,7 +35,9 @@
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Remote Display Server answers discovery from clients on your local network and accepts their direct connections.</string>
+    <string>Remote Display MC Server answers discovery from clients on your local network and accepts their direct connections.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Remote Display MC Server shows a controller's camera on this Mac as Remote Display Camera, when you allow it in Settings.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_rdprobe._udp</string>
@@ -44,6 +47,6 @@
         <string>_rdprobe._udp</string>
     </array>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Samuel Rioja. Licensed under AGPL-3.0. Based on RustDesk.</string>
+    <string>Remote Display MC, an independent fork of Remote Display (copyright © 2026 Samuel Rioja), built on RustDesk. Licensed under AGPL-3.0.</string>
 </dict>
 </plist>

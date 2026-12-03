@@ -15,7 +15,7 @@ import Flutter
 // FlutterAppDelegate (its registrarForPlugin / rootFlutterViewController read
 // window.rootViewController), (2) runs the plugin + channel setup that used to
 // live in didFinishLaunching, (3) replays the launch options UIKit no longer
-// passes (uni_links keeps the cold-start remotedisplay:// link from them) and
+// passes (uni_links keeps the cold-start rdmc:// link from them) and
 // (4) forwards scene URL events to the UIApplicationDelegate methods the
 // plugins still implement (FlutterAppDelegate → FlutterPluginAppLifeCycleDelegate
 // → UniLinksPlugin application:openURL:options:).
@@ -47,7 +47,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
   }
 
-  // Warm start by URL (remotedisplay://connection/new/<host>?password=…).
+  // Warm start by URL (rdmc://connection/new/<host>?password=…).
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     for context in URLContexts {
       var options: [UIApplication.OpenURLOptionsKey: Any] = [

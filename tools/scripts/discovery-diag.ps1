@@ -1,4 +1,4 @@
-# Remote Display - client discovery diagnostics (Windows). READ-ONLY.
+# Remote Display MC - client discovery diagnostics (Windows). READ-ONLY.
 #
 # Dumps what the home screen groups computers from, so a "same Mac shown twice" or a
 # "no computers found" report can be settled in minutes:
@@ -8,7 +8,7 @@
 #   - every recent peer (peers\*.toml): the identity saved at the last connection to that
 #     address (hostname, platform, username, machine_id);
 #   - the home's own local options (rd-fingerprints, rd-last-keys, rd-aliases, ...);
-#   - the Windows Firewall rules that name remotedisplay.exe;
+#   - the Windows Firewall rules that name rdmc.exe;
 #   - the last discovery lines of the client log ("discover ping sent", "discover done: N
 #     replies, M port hits" - hits without replies = the UDP replies are being dropped).
 #
@@ -16,29 +16,29 @@
 param([string]$Out)
 
 $ErrorActionPreference = 'Continue'
-$cfg = Join-Path $env:APPDATA 'RemoteDisplay\config'
-$log = Join-Path $env:APPDATA 'RemoteDisplay\log'
+$cfg = Join-Path $env:APPDATA 'RemoteDisplayMC\config'
+$log = Join-Path $env:APPDATA 'RemoteDisplayMC\log'
 $lines = New-Object System.Collections.Generic.List[string]
 function Say([string]$s) { $lines.Add($s) }
 
-Say "Remote Display discovery diagnostics - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $env:COMPUTERNAME"
+Say "Remote Display MC discovery diagnostics - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $env:COMPUTERNAME"
 Say "config: $cfg"
 Say ""
 
 # Installed client version(s)
 Say "== client binaries =="
-foreach ($p in @("$env:LOCALAPPDATA\Programs\Remote Display\remotedisplay.exe",
-                 "$env:ProgramFiles\Remote Display\remotedisplay.exe")) {
+foreach ($p in @("$env:LOCALAPPDATA\Programs\Remote Display MC\rdmc.exe",
+                 "$env:ProgramFiles\Remote Display MC\rdmc.exe")) {
   if (Test-Path $p) { $v = (Get-Item $p).VersionInfo.FileVersion; Say "  $p  ($v)" }
 }
-Get-Process remotedisplay -ErrorAction SilentlyContinue | ForEach-Object {
+Get-Process rdmc -ErrorAction SilentlyContinue | ForEach-Object {
   Say "  running: $($_.Path)"
 }
 Say ""
 
 # Discovered peers cache
-Say "== discovered peers (RemoteDisplay_lan_peers.toml) =="
-$lan = Join-Path $cfg 'RemoteDisplay_lan_peers.toml'
+Say "== discovered peers (RemoteDisplayMC_lan_peers.toml) =="
+$lan = Join-Path $cfg 'RemoteDisplayMC_lan_peers.toml'
 if (Test-Path $lan) {
   $cur = @{}
   foreach ($l in Get-Content $lan) {
@@ -74,18 +74,18 @@ if (Test-Path $peers) {
 Say ""
 
 # Home's local options
-Say "== home options (RemoteDisplay_local.toml, rd-*) =="
-$local = Join-Path $cfg 'RemoteDisplay_local.toml'
+Say "== home options (RemoteDisplayMC_local.toml, rd-*) =="
+$local = Join-Path $cfg 'RemoteDisplayMC_local.toml'
 if (Test-Path $local) {
   Get-Content $local | Where-Object { $_ -match '^\s*"?rd-' } | ForEach-Object { Say "  $_" }
 } else { Say "  (no file)" }
 Say ""
 
 # Firewall rules for the app
-Say "== Windows Firewall rules naming remotedisplay.exe =="
+Say "== Windows Firewall rules naming rdmc.exe =="
 try {
   $rules = Get-NetFirewallApplicationFilter -ErrorAction Stop |
-    Where-Object { $_.Program -like '*remotedisplay.exe' } |
+    Where-Object { $_.Program -like '*rdmc.exe' } |
     Get-NetFirewallRule
   if ($rules) {
     foreach ($r in $rules) {
