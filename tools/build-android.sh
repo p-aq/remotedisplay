@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Android APK (arm64) ON the Mac and optionally installs it via adb.
 # By default builds OUR client (client/, own home + engine's mobile session,
-# applicationId app.remotedisplay.client); with --engine it builds the engine's flutter_hbb
+# applicationId io.github.p_aq.rdmc.client); with --engine it builds the engine's flutter_hbb
 # (RustDesk's upstream mobile UI, com.carriez.flutter_hbb). Both use the same serverless
 # Rust lib (config.rs → 127.0.0.1) and coexist installed side by side.
 #

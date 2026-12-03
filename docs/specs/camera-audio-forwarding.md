@@ -22,7 +22,7 @@ Citrix shows the approach works on macOS: its host exposes redirected webcams th
 
 Remote Display is the right base for three reasons:
 
-- It is built for Mac hosts: a notarized menu-bar server app (server-mac/) runs the RustDesk 1.4.9 engine as remotedisplayd (1.5.1 in this work since [decision 0030](../architecture/decisions/0030-engine-rustdesk-1-5-1.md)).
+- It is built for Mac hosts: a notarized menu-bar server app (server-mac/) runs the RustDesk 1.4.9 engine as rdmcd (1.5.1 in this work since [decision 0030](../architecture/decisions/0030-engine-rustdesk-1-5-1.md)).
 - The engine already sends audio both ways for RustDesk's voice calls, and already encodes and decodes H.264 with VideoToolbox through hwcodec.
 - It is AGPL-3.0, so improvements stay open.
 
@@ -58,7 +58,7 @@ Non-goals for v1:
 
 The host owner sets it up once; the controller flips two switches per session.
 
-On the host, once (Remote Display Server app):
+On the host, once (Remote Display MC Server app):
 
 - Setup gains two rows, Camera and Microphone, each with an Install… button, next to the existing Screen Recording and Accessibility rows.
 - Install… for Camera activates the camera extension. An admin then allows it in System Settings: General › Login Items & Extensions › Camera Extensions on macOS 15 and later, Privacy & Security on macOS 14 (the same steps [Citrix documents](https://docs.citrix.com/en-us/mac-vda/configure/general-content-redirection/webcam-redirection) for its camera extension).
@@ -70,7 +70,7 @@ On the controller, per session:
 - The session toolbar gains a Devices menu: ‹ · peer · full screen · fit · Input · Screen · Devices · ✕. It is always there, because Play the Mac's sound here works with every host, including 1.0.x.
 - Devices holds on/off switches for Camera (with a picker when there is more than one), Microphone (with a picker), and Play the Mac's sound here. That last switch replaces the engine's Mute toggle, which today shows under Input › Session; Input stops showing it so there aren't two opposite switches for one setting.
 - The first time, macOS asks the controller app for Camera access. If access was denied, the row says "Allow camera access in System Settings" and opens the right pane.
-- When the host can't receive, the Camera or Microphone row is shown disabled and says why and where to fix it, for example "Turn on camera sharing in Remote Display Server's Settings on this Mac" or "Update Remote Display Server on this Mac" (as built, with the host's name in place of "this Mac": [decision 0012](../architecture/decisions/0012-devices-menu-and-device-status.md)). The row updates if the host owner changes the setting during the session.
+- When the host can't receive, the Camera or Microphone row is shown disabled and says why and where to fix it, for example "Turn on camera sharing in Remote Display MC Server's Settings on this Mac" or "Install Remote Display MC Server on this Mac" (as built, with the host's name in place of "this Mac": [decision 0012](../architecture/decisions/0012-devices-menu-and-device-status.md)). The row updates if the host owner changes the setting during the session.
 
 On the host, while forwarding:
 
@@ -113,7 +113,7 @@ flowchart LR
 
 *Media paths · camera, mic, speakers. Thick borders are new in this spec.*
 
-Highlighted boxes are new in this spec. Not drawn: the Remote Display Server app, which installs the camera extension and virtual mic, holds the owner's on/off switch, and shows the in-use badge.
+Highlighted boxes are new in this spec. Not drawn: the Remote Display MC Server app, which installs the camera extension and virtual mic, holds the owner's on/off switch, and shows the in-use badge.
 
 | Piece | Where it lives | Change |
 |---|---|---|
@@ -125,7 +125,7 @@ Highlighted boxes are new in this spec. Not drawn: the Remote Display Server app
 | Decode and sink feeder | src/platform/macos_camera_sink.mm | New file |
 | Camera extension | server-mac/CameraExtension/ | New Xcode target |
 | Virtual mic | server-mac/AudioDriver/ (Option A) or engine only (Option B) | New |
-| Owner's switch, forwarding status | src/core_main.rs (--set-device-forward), remotedisplay-perms.json | Hook, changed |
+| Owner's switch, forwarding status | src/core_main.rs (--set-device-forward), rdmc-perms.json | Hook, changed |
 | Setup rows, switch, badge | server-mac/Sources/RemoteDisplayServer/ | Changed |
 | System sound | release/release-mac.sh | Turn on screencapturekit |
 
@@ -185,7 +185,7 @@ Capabilities. The host advertises what it can receive in PeerInfo.platform_addit
 - rd_camera_sink: a status string, "ready", "not-installed", "not-approved" (installed but not yet allowed in System Settings) or "not-allowed" (the owner's switch is off).
 - rd_mic_sink: the same for the virtual mic.
 
-platform_additions is sent once, with the login response, and never updates during a session. So the host also sends DeviceStatus whenever a status changes mid-session, for example when the owner flips the switch or finishes approving the extension. A host without rd_device_forward is 1.0.x: the controller shows the camera and mic rows disabled with "Update Remote Display Server on this Mac" (as built, with the host's name in place of "this Mac": [decision 0012](../architecture/decisions/0012-devices-menu-and-device-status.md)).
+platform_additions is sent once, with the login response, and never updates during a session. So the host also sends DeviceStatus whenever a status changes mid-session, for example when the owner flips the switch or finishes approving the extension. A host without rd_device_forward is 1.0.x: the controller shows the camera and mic rows disabled with "Install Remote Display MC Server on this Mac" (as built, with the host's name in place of "this Mac": [decision 0012](../architecture/decisions/0012-devices-menu-and-device-status.md)).
 
 As built ([decision 0028](../architecture/decisions/0028-host-sound-status.md)): a Mac host's login response also says whether it can share its sound, rd_host_sound (Speakers, below), and since 2026-11-22 whether it can share its screen and be controlled, rd_host_screen and rd_host_control. Each is "ready" or "unavailable". The screen needs Screen Recording and control needs Accessibility, which the host checks without prompting; without them the controller waits for a picture that never comes, as on a slow network, or the host drops its clicks and keys. A host without these keys is older, and the controller changes nothing.
 
@@ -254,7 +254,7 @@ As built for the microphone ([decision 0024](../architecture/decisions/0024-devi
 
 Testing without a camera. A --camera-test-pattern option sends a moving test card with a running clock, so the VM test bench can run the whole path without hardware.
 
-As built: the option lists the card first among the cameras, as Test pattern, and needs no camera access. The card has colour bars, a box that sweeps across and back every 4 seconds, and a clock with milliseconds plus a frame counter. It's drawn in macos_camera_capture.mm and encoded by the same encoder as a camera. Its engine test runs with every cargo test (docs/tests/camera-capture/, test 10). Start the client with it from a terminal, for example open -n RemoteDisplay.app --args --camera-test-pattern; a client that's already running ignores new arguments.
+As built: the option lists the card first among the cameras, as Test pattern, and needs no camera access. The card has colour bars, a box that sweeps across and back every 4 seconds, and a clock with milliseconds plus a frame counter. It's drawn in macos_camera_capture.mm and encoded by the same encoder as a camera. Its engine test runs with every cargo test (docs/tests/camera-capture/, test 10). Start the client with it from a terminal, for example open -n RemoteDisplayMC.app --args --camera-test-pattern; a client that's already running ignores new arguments.
 
 ## Host side
 
@@ -263,18 +263,18 @@ The host decodes what arrives and re-exposes it through two standard macOS mecha
 Camera: an extension with a sink stream. For an app that feeds a virtual camera, Apple's pattern is a camera extension with two streams: a sink the app writes into and a source that Zoom and others read. Apple DTS advises against XPC for frames and points to this pattern ([WWDC22 10022](https://developer.apple.com/videos/play/wwdc2022/10022/), [DTS reply](https://developer.apple.com/forums/thread/706184?page=2)); [ldenoue/cameraextension](https://github.com/ldenoue/cameraextension) is a small working sample.
 
 - Extension (server-mac/CameraExtension/, a new Xcode target from Apple's Camera Extension template): one device named Remote Display Camera, with a sink and a source stream at 1280×720, 30 fps, NV12. It moves each buffer from sink to source and shows the placeholder card while the sink is idle. Add 1920×1080 later.
-- Feeder (in remotedisplayd: a new src/server/device_forward.rs calling a new src/platform/macos_camera_sink.mm): decode CameraFrame H.264 with VideoToolbox into IOSurface-backed CVPixelBuffers, wrap them as CMSampleBuffers, and enqueue them on the sink. Sinks have no AVFoundation API, so this uses the CoreMediaIO C API: find the device by UID, then CMIOStreamCopyBufferQueue, CMIODeviceStartStream and CMSimpleQueueEnqueue.
+- Feeder (in rdmcd: a new src/server/device_forward.rs calling a new src/platform/macos_camera_sink.mm): decode CameraFrame H.264 with VideoToolbox into IOSurface-backed CVPixelBuffers, wrap them as CMSampleBuffers, and enqueue them on the sink. Sinks have no AVFoundation API, so this uses the CoreMediaIO C API: find the device by UID, then CMIOStreamCopyBufferQueue, CMIODeviceStartStream and CMSimpleQueueEnqueue.
 - VTDecompressionSession won't decode Annex B. On each key frame the feeder parses SPS and PPS, rebuilds the format description with CMVideoFormatDescriptionCreateFromH264ParameterSets when they change, and rewrites start codes as 4-byte lengths before decoding. Until the first key frame arrives it drops frames and sends key_frame_request. It rejects empty input, access units over 4 MB and streams outside 16×16–1920×1080 before anything reaches VideoToolbox, and every failure ends in a key frame request ([decision 0016](../architecture/decisions/0016-camera-encoder-and-decoder-contract.md)).
 - Scale or letterbox every frame to the advertised format, so a 1080p or portrait camera never breaks the stream.
-- The placeholder comes from the extension itself, not the feeder: if no sink buffer arrives for 500 ms, the source stream switches to the card at a low frame rate until frames return. That way the card still appears when remotedisplayd crashes or is killed.
+- The placeholder comes from the extension itself, not the feeder: if no sink buffer arrives for 500 ms, the source stream switches to the card at a low frame rate until frames return. That way the card still appears when rdmcd crashes or is killed.
 - The extension drains the sink even when no app is reading Remote Display Camera, discarding the buffers, so the feeder's queue never fills up and stalls. A controller can turn the camera on before anyone opens Photo Booth.
 - Keep the extension thin: no decoding, no networking. It runs sandboxed as the _cmiodalassistants role user and may not spawn processes or reach the window server.
-- Because it runs as a different user, an app-group container or shared defaults can't carry data between the extension and remotedisplayd. Everything travels through the sink stream, plus custom CoreMediaIO properties if needed. The app group is still needed, for the extension's mach service name.
+- Because it runs as a different user, an app-group container or shared defaults can't carry data between the extension and rdmcd. Everything travels through the sink stream, plus custom CoreMediaIO properties if needed. The app group is still needed, for the extension's mach service name.
 
-Microphone: Option A, chosen after Phase 0 tested both ([results](../tests/virtual-mic/README.md), [decision 0013](../architecture/decisions/0013-virtual-mic-input-only-driver.md)). Both carried the test signal bit-exact into an input-only device. A keeps the device between sessions and added no measurable latency; B's device disappears with remotedisplayd and added 32 ms.
+Microphone: Option A, chosen after Phase 0 tested both ([results](../tests/virtual-mic/README.md), [decision 0013](../architecture/decisions/0013-virtual-mic-input-only-driver.md)). Both carried the test signal bit-exact into an input-only device. A keeps the device between sessions and added no measurable latency; B's device disappears with rdmcd and added 32 ms.
 
-- Option A, virtual audio driver (chosen). A HAL plug-in in /Library/Audio/Plug-Ins/HAL, built from [BlackHole](https://github.com/ExistentialAudio/BlackHole) with its own build constants and no code changes. Stock BlackHole puts input and output on one device, so the user or macOS could pick it as the system output and send all host sound, including the far end of the call, into the mic. Instead, publish Remote Display Microphone as an input-only device that can't become a default device, so it never appears under Sound › Output, and feed it through a second, output-only device marked hidden (kAudioDevicePropertyIsHidden) that remotedisplayd opens by UID. Cost: an admin password and a coreaudiod restart to install, in the same admin step. The restart is `killall coreaudiod` (launchd starts it again, audio drops for about a second); `launchctl kickstart` is refused while SIP is on. BlackHole is GPL-3.0, which section 13 lets us combine with AGPL-3.0.
-- Option B, Core Audio taps (needs a spike). Since macOS 14.2 a process can tap audio output and use the tap as the input of an aggregate device ([Apple sample](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)). remotedisplayd would play the mic audio muted, tap its own output, and publish a public aggregate device named Remote Display Microphone. Nothing to install, and in Phase 0 it worked with no consent prompts, but the device exists only while remotedisplayd runs, so an engine restart removes it mid-call. It must use CATapMuted: with "muted when tapped", the mic audio played from the host's speakers until something read the device, and the host's sound capture would send it back to the controller. B is the documented fallback for a build that can't install a driver.
+- Option A, virtual audio driver (chosen). A HAL plug-in in /Library/Audio/Plug-Ins/HAL, built from [BlackHole](https://github.com/ExistentialAudio/BlackHole) with its own build constants and no code changes. Stock BlackHole puts input and output on one device, so the user or macOS could pick it as the system output and send all host sound, including the far end of the call, into the mic. Instead, publish Remote Display Microphone as an input-only device that can't become a default device, so it never appears under Sound › Output, and feed it through a second, output-only device marked hidden (kAudioDevicePropertyIsHidden) that rdmcd opens by UID. Cost: an admin password and a coreaudiod restart to install, in the same admin step. The restart is `killall coreaudiod` (launchd starts it again, audio drops for about a second); `launchctl kickstart` is refused while SIP is on. BlackHole is GPL-3.0, which section 13 lets us combine with AGPL-3.0.
+- Option B, Core Audio taps (needs a spike). Since macOS 14.2 a process can tap audio output and use the tap as the input of an aggregate device ([Apple sample](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)). rdmcd would play the mic audio muted, tap its own output, and publish a public aggregate device named Remote Display Microphone. Nothing to install, and in Phase 0 it worked with no consent prompts, but the device exists only while rdmcd runs, so an engine restart removes it mid-call. It must use CATapMuted: with "muted when tapped", the mic audio played from the host's speakers until something read the device, and the host's sound capture would send it back to the controller. B is the documented fallback for a build that can't install a driver.
 - Either way, AudioHandler::start_audio in src/client.rs always opens default_output_device() and needs a target-device parameter.
 - The mic path also needs its own buffering. AudioHandler sizes its ring buffer for 3 seconds (AUDIO_BUFFER_MS), shrinks it only every 12 seconds or so and never below 600 ms, and sleeps inside the Core Audio output callback. That is too much latency for a call and can glitch. The virtual-mic and speaker paths use a separate jitter buffer: 40–100 ms target, drop the oldest audio on overflow, silence on underrun, no sleeping in the callback.
 
@@ -286,7 +286,7 @@ As built ([decision 0031](../architecture/decisions/0031-virtual-mic-can-be-the-
 
 Speakers: turn on the existing ScreenCaptureKit path. RustDesk captures system sound through ScreenCaptureKit behind the screencapturekit cargo feature. release/release-mac.sh builds the host without it (--features hwcodec), so src/server/audio_service.rs falls back to the default input device, usually the Mac's microphone. Enabling the feature gives controllers the host's real sound, but isn't enough on its own: with the feature on, get_device() still falls back to get_audio_input(""), which ends at the host's default input device, whenever ScreenCaptureKit is unavailable or an audio-input option is set. On a Mac host, system-sound capture must never fall back to an input device; when ScreenCaptureKit audio is unavailable, the feature reports itself unavailable. This is a code change in Phase 3, not just a build flag. release/release-mac.sh builds both the client library and the server binary, so the change applies only to the server's loopback and leaves the client's mic capture alone. Core Audio taps are the fallback.
 
-As built ([decision 0022](../architecture/decisions/0022-vendored-cpal-excludes-own-audio.md)): the capture leaves out remotedisplayd's own audio. ScreenCaptureKit captures by process, so without that the microphone remotedisplayd plays into Remote Display Microphone went back to the controller. cpal is vendored into the engine to carry the change.
+As built ([decision 0022](../architecture/decisions/0022-vendored-cpal-excludes-own-audio.md)): the capture leaves out rdmcd's own audio. ScreenCaptureKit captures by process, so without that the microphone rdmcd plays into Remote Display Microphone went back to the controller. cpal is vendored into the engine to carry the change.
 
 As built ([decision 0028](../architecture/decisions/0028-host-sound-status.md)): "reports itself unavailable" is a login key, rd_host_sound, "ready" or "unavailable". ScreenCaptureKit counts as ready only with Screen Recording, and an owner's named input counts as ready. Play the Mac's sound here is shown off and disabled when it says unavailable, with "This Mac can't share its sound until Screen Recording is on there" (as built, with the host's name in place of "This Mac": [decision 0012](../architecture/decisions/0012-devices-menu-and-device-status.md)). There's no DeviceStatus for sound, since granting Screen Recording restarts the engine. Since 2026-11-22 the screen and control have login keys of the same kind, rd_host_screen and rd_host_control (Capabilities).
 
@@ -296,13 +296,13 @@ Accepting requests. src/server/connection.rs handles the new messages:
 - Enforce one sender per device, answer DeviceForwardResponse, and tear everything down on disconnect.
 - When the owner turns the option off mid-session, stop every live forward and send each controller DeviceForwardResponse{accepted: false, reason: "not-allowed"}.
 
-The menu-bar app and the engine. There is no IPC between them today. ServerController.swift polls remotedisplay-perms.json (written by src/platform/macos.rs), pgrep and lsof every 2 seconds, and writes RemoteDisplay2.toml only during setup. remotedisplayd --option can't set the option either: it requires an installed, root process, and the menu-bar app runs as the user. Editing the TOML doesn't reach the running engine, which holds options in memory. So:
+The menu-bar app and the engine. There is no IPC between them today. ServerController.swift polls rdmc-perms.json (written by src/platform/macos.rs), pgrep and lsof every 2 seconds, and writes RemoteDisplayMC2.toml only during setup. rdmcd --option can't set the option either: it requires an installed, root process, and the menu-bar app runs as the user. Editing the TOML doesn't reach the running engine, which holds options in memory. So:
 
 - Add a user-level CLI command, --set-device-forward on|off, built the same way as the existing --set-lan-password: it skips the install/root gate and calls ipc::set_option("rd-allow-device-forward", …) on the running --server as the same user.
-- Report forwarding state (which device, which controller) by extending remotedisplay-perms.json, or a status file next to it, which the app already polls.
+- Report forwarding state (which device, which controller) by extending rdmc-perms.json, or a status file next to it, which the app already polls.
 - Badge and menu updates follow the guard already in ServerController.swift: observed state doesn't change while the menu is open.
 
-Camera permission for the feeder. Phase 0 checks whether a process that only feeds a sink stream needs the Camera permission. Plan for yes: add NSCameraUsageDescription to server-mac/Info.plist, so a CoreMediaIO call that triggers a privacy check can't terminate remotedisplayd. Setup gains a row only if Phase 0 shows a prompt.
+Camera permission for the feeder. Phase 0 checks whether a process that only feeds a sink stream needs the Camera permission. Plan for yes: add NSCameraUsageDescription to server-mac/Info.plist, so a CoreMediaIO call that triggers a privacy check can't terminate rdmcd. Setup gains a row only if Phase 0 shows a prompt.
 
 ## Security and privacy
 
@@ -313,7 +313,7 @@ Forwarding a camera or mic into another computer is sensitive in both directions
 | A controller puts a fake face or voice into meetings on the host | Off by default; only the host owner can allow it, in the server app; the menu bar names whoever is sending |
 | The host records the controller's camera or mic | The controller turns each device on per session and nothing auto-starts; the controller's camera light shows capture |
 | Media is exposed on the network | Media rides the existing encrypted session; no new listener, port or relay |
-| A stale feed lingers after a disconnect | The host stops the sink and shows the placeholder within 1 second of the session ending; the extension shows it on its own after 500 ms without frames, even if remotedisplayd has crashed |
+| A stale feed lingers after a disconnect | The host stops the sink and shows the placeholder within 1 second of the session ending; the extension shows it on its own after 500 ms without frames, even if rdmcd has crashed |
 | A second controller takes over a live device | One sender per device; later requests get busy |
 | Another program on the host feeds Remote Display Camera | The extension can't tell which program feeds it ([decision 0033](../architecture/decisions/0033-who-may-feed-the-camera.md)), so it takes one feeder at a time and publishes which; the server app's menu and Setup name a feeder that isn't the engine. Remaining risk: a program that starts feeding before the engine holds the camera until it stops, and is only shown, not stopped |
 | A controller plays audio into the host without a request | Controller audio is accepted only while a mic forward or voice call is active for that connection; anything else is dropped (today any controller can) |
@@ -325,15 +325,15 @@ No frames or audio are written to disk, and logs carry sizes and timings, never 
 
 ## Packaging, signing and distribution
 
-The camera extension is what changes how Remote Display Server is built and signed; the client only gains a usage string and an entitlement.
+The camera extension is what changes how Remote Display MC Server is built and signed; the client only gains a usage string and an entitlement.
 
-- Build. Keep the SwiftUI app on SwiftPM. Build the extension with xcodebuild from its own target, and have the Makefile copy it into Contents/Library/SystemExtensions/ before signing. macOS finds and activates system extensions by bundle identifier, so the bundle is named after it: app.remotedisplay.server.camera.systemextension, with an identifier prefixed by the app's. Users still see "Remote Display Camera", the device name.
-- Entitlements, one file per binary. Today the Makefile signs remotedisplayd, the app executable and the bundle with the same --identifier and Entitlements.plist. Adding the restricted install entitlement there would make remotedisplayd claim it too, kill ad-hoc and contributor builds that have no provisioning profile, and break the Makefile's fallback from Developer ID to Apple Development, since each profile matches only one kind of certificate. So:
-  - remotedisplayd keeps today's Entitlements.plist, unchanged.
+- Build. Keep the SwiftUI app on SwiftPM. Build the extension with xcodebuild from its own target, and have the Makefile copy it into Contents/Library/SystemExtensions/ before signing. macOS finds and activates system extensions by bundle identifier, so the bundle is named after it: io.github.p-aq.rdmc.server.camera.systemextension, with an identifier prefixed by the app's. Users still see "Remote Display Camera", the device name.
+- Entitlements, one file per binary. Today the Makefile signs rdmcd, the app executable and the bundle with the same --identifier and Entitlements.plist. Adding the restricted install entitlement there would make rdmcd claim it too, kill ad-hoc and contributor builds that have no provisioning profile, and break the Makefile's fallback from Developer ID to Apple Development, since each profile matches only one kind of certificate. So:
+  - rdmcd keeps today's Entitlements.plist, unchanged.
   - The app gets its own file with com.apple.developer.system-extension.install and an app group shared with the extension ([Apple](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o)). The install entitlement is restricted, so the app needs an embedded provisioning profile, or macOS kills it at launch ([Apple DTS](https://developer.apple.com/forums/thread/710046)).
   - The extension gets its own file: app sandbox on, the same app group, and CMIOExtensionMachServiceName in its Info.plist with the app group as its prefix ([WWDC22 10022](https://developer.apple.com/videos/play/wwdc2022/10022/)).
   - The Makefile embeds the provisioning profile that matches the chosen identity. A build without one leaves out the restricted entitlement and the extension, and the Camera row says "Not available in this build".
-- Signing. Sign the extension first, on its own, with its own identifier, entitlements and profile, then remotedisplayd, then the app, all with the project's Developer ID team and without --deep. Keep the Makefile's explicit designated requirement, so existing Screen Recording and Accessibility grants survive the upgrade.
+- Signing. Sign the extension first, on its own, with its own identifier, entitlements and profile, then rdmcd, then the app, all with the project's Developer ID team and without --deep. Keep the Makefile's explicit designated requirement, so existing Screen Recording and Accessibility grants survive the upgrade.
 - Notarization. A Developer ID system extension loads only once notarized ([Apple DTS](https://developer.apple.com/forums/thread/710046)). The release flow already notarizes the DMG; the build now also has to embed the provisioning profiles.
 - Location. Only an app in /Applications can activate the extension; Setup says so when the app runs from elsewhere.
 - Updates. A new app version updates the extension. Apps such as Photo Booth may not see the new version until they relaunch ([report](https://developer.apple.com/forums/thread/734259)), so release notes should say so.
@@ -343,7 +343,7 @@ As built ([decision 0033](../architecture/decisions/0033-who-may-feed-the-camera
 - Removal. A Remove camera and microphone button deactivates the extension (OSSystemExtensionRequest.deactivationRequest) and deletes the driver.
 - Forks. Anyone building their own copy needs their own Apple Developer team and profiles. Apple's camera extension guide links to development-mode steps for testing builds that aren't notarized.
 
-As built ([decision 0019](../architecture/decisions/0019-camera-extension-in-the-server-app.md)): server-mac/Makefile builds the extension with swiftc rather than xcodebuild, as the Phase 0 harness did, and bundles it only when SIGN_ID, APP_PROFILE and EXT_PROFILE are all given; release-mac.sh passes the profiles from RD_SERVER_PROFILE and RD_CAMERA_PROFILE. The extension accepts a sink client only when it is remotedisplayd signed by the extension's own team. The Remove camera and microphone button is in Settings, shown while the extension is installed or waiting for approval. When the installed extension is another version than the app's, the app asks macOS to replace it, once per launch ([decision 0032](../architecture/decisions/0032-app-update-replaces-the-camera-extension.md)).
+As built ([decision 0019](../architecture/decisions/0019-camera-extension-in-the-server-app.md)): server-mac/Makefile builds the extension with swiftc rather than xcodebuild, as the Phase 0 harness did, and bundles it only when SIGN_ID, APP_PROFILE and EXT_PROFILE are all given; release-mac.sh passes the profiles from RD_SERVER_PROFILE and RD_CAMERA_PROFILE. The extension accepts a sink client only when it is rdmcd signed by the extension's own team. The Remove camera and microphone button is in Settings, shown while the extension is installed or waiting for approval. When the installed extension is another version than the app's, the app asks macOS to replace it, once per launch ([decision 0032](../architecture/decisions/0032-app-update-replaces-the-camera-extension.md)).
 
 As built for the microphone ([decision 0027](../architecture/decisions/0027-microphone-driver-in-the-server-app.md)): the driver ships inside the app, at Contents/Library/Audio/Plug-Ins/HAL, built by server-mac/Makefile from BlackHole's source, which is vendored unmodified in server-mac/AudioDriver/. Every build bundles it and signs it on its own. Setup's Microphone row installs it with one admin prompt, the way upstream RustDesk runs admin steps: an AppleScript through osascript copies it to /Library/Audio/Plug-Ins/HAL and restarts coreaudiod. The row offers Update… when another version is installed. Remove camera and microphone deletes it the same way, and shows while either device is there.
 
@@ -366,7 +366,7 @@ The VM bench needs preparing first. Approving a system extension takes a real cl
 | Speakers, no ScreenCaptureKit | Revoke Screen Recording on the host, then turn the sound on | The switch says unavailable; the host's microphone is never sent |
 | Lip sync | Clap test recorded in a host app | Drift measured and recorded |
 | Disconnect | Cut the network mid-call | Placeholder within 1 second; the controller's camera light goes off |
-| Engine crash | Kill remotedisplayd mid-call | Placeholder within 1 second |
+| Engine crash | Kill rdmcd mid-call | Placeholder within 1 second |
 | No reader yet | Turn the camera on, then open Photo Booth 30 seconds later | Live frames within 1 second of Photo Booth opening |
 | Owner switches off | Turn off Let controllers share… mid-call | Forwarding stops; the controller's menu says why |
 | Build without a profile | make with no provisioning profile | The app launches; the Camera row says it isn't available in this build |
@@ -418,7 +418,7 @@ Where the gates stand (2026-11-21):
 
 Start with Phase 0: it is small, self-contained Swift and C, and it answers the questions everything else depends on.
 
-- Comment on this doc, or open a [GitHub issue](https://github.com/SamuelRioTz/remotedisplay/issues) that links to it, before writing large changes; the camera extension touches the server app's signing and release flow, so agree on it with the maintainer first.
+- Comment on this doc, or open a [GitHub issue](https://github.com/p-aq/remotedisplay/issues) that links to it, before writing large changes; the camera extension touches the server app's signing and release flow, so agree on it with the maintainer first.
 - Record design decisions in [docs/architecture/decisions/](../architecture/decisions/README.md), and update the [architecture overview](../architecture/README.md) (current state, departures, change log) in the same PR as the change.
 - Follow the repo's rules: keep engine changes minimal, put new engine code in new files so engine/update.sh re-applies cleanly, and list every engine touch in HOOKS.md and engine/SYNC.md.
 - Measure macOS behaviour and record it under docs/tests/, as CONTRIBUTING.md asks.

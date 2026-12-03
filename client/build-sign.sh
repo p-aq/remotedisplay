@@ -6,7 +6,7 @@ set -e
 export PATH="$HOME/flutter/bin:$PATH"   # Flutter 3.24.5
 cd "$(dirname "$0")"
 flutter build macos --release
-APP=build/macos/Build/Products/Release/RemoteDisplay.app
+APP=build/macos/Build/Products/Release/RemoteDisplayMC.app
 # Sign with the team's identity when present (team-id.sh; Developer ID Application, else
 # Apple Development — see server-mac/sign-identity.sh), ad-hoc otherwise. Never an
 # identity of another organisation.

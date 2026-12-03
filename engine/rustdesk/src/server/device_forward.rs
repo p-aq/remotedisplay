@@ -2,7 +2,7 @@
 // forwarding spec, Host side › Accepting requests).
 //
 // The owner's switch (decision 0009): off by default, and only the host owner turns it
-// on, from the server app, which runs `remotedisplayd --set-device-forward on|off`.
+// on, from the server app, which runs `rdmcd --set-device-forward on|off`.
 //
 // [`Forwards`] is each connection's side of forwarding (`connection.rs`, `HOOKS.md` E7):
 // it advertises what this host can receive, answers `DeviceForwardRequest`, lets one
@@ -287,7 +287,7 @@ pub(super) const MAX_NAME: usize = 64;
 
 /// Who is sending what, for the server app (decision 0009): `{"camera": "<controller>"}`
 /// while a controller sends its camera, `{}` otherwise. The `--server` writes it next to
-/// remotedisplay-perms.json, which must stay booleans-only.
+/// rdmc-perms.json, which must stay booleans-only.
 pub fn forwarding_json() -> String {
     forwarding_of(&SENDERS)
 }

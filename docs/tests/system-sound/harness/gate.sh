@@ -27,4 +27,4 @@ osascript -e "set volume output muted $muted"
 
 echo "== Cleaning up: revoking the grant and deleting build/"
 make --no-print-directory clean
-test ! -e ~/Library/Preferences/RemoteDisplay && echo "   ok: no engine config in the real home folder"
+test ! -e ~/Library/Preferences/RemoteDisplayMC && echo "   ok: no engine config in the real home folder"

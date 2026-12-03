@@ -1,4 +1,4 @@
-// ls-probe's "engine" (run.sh): headless, Prohibited, running NSApp like remotedisplayd's
+// ls-probe's "engine" (run.sh): headless, Prohibited, running NSApp like rdmcd's
 // MacRunHeadlessAppLoop, and asking for Screen Recording's status so tccd logs which
 // identity it checks. With --forward it answers open/reopen by starting the bundle's app
 // and ignores quit, after AppKit's launch (which installs its own handlers over earlier ones).

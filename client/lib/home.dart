@@ -197,7 +197,7 @@ class _ClientHomeState extends State<ClientHome>
         _checkLocalNetwork();
       }
     });
-    // Deep links on mobile (remotedisplay://connection/new/<host>?password=…):
+    // Deep links on mobile (rdmc://connection/new/<host>?password=…):
     // they connect with OUR mobile session. On desktop the engine resolves
     // them (handleUriLink in main.dart), here only the mobile flow.
     if (!isDesktop) _initDeepLinks();
@@ -220,7 +220,7 @@ class _ClientHomeState extends State<ClientHome>
   void _handleDeepLink(String link) {
     final uri = Uri.tryParse(link);
     if (uri == null) return;
-    // Same format as the engine: remotedisplay://connection/new/<id>?password=…
+    // Same format as the engine: rdmc://connection/new/<id>?password=…
     final segs = uri.pathSegments;
     String? id;
     if (uri.host == 'connection' &&
@@ -1060,7 +1060,7 @@ class _ClientHomeState extends State<ClientHome>
                 shaderCallback: (b) =>
                     LinearGradient(colors: [ui.accent, ui.violet])
                         .createShader(b),
-                child: const Text('Remote Display',
+                child: const Text('Remote Display MC',
                     style: TextStyle(
                         color: Colors.white,
                         fontSize: 28,
@@ -1077,8 +1077,8 @@ class _ClientHomeState extends State<ClientHome>
       );
 
   /// Bottom strip: version (so a screenshot always tells which build), the
-  /// links (website, source — AGPL §13: users interacting over the network
-  /// must be offered the source —, contact), attribution and the
+  /// links (source — AGPL §13: users interacting over the network must be
+  /// offered the source —, issues, the original project), attribution and the
   /// direct-connection note. A newer release shows up here as a link.
   Widget _footer(HomeUi ui) => Container(
         width: double.infinity,
@@ -1098,7 +1098,7 @@ class _ClientHomeState extends State<ClientHome>
                 ValueListenableBuilder<String>(
                   valueListenable: AppVersion.label,
                   builder: (_, v, __) => Text(
-                      v.isEmpty ? 'Remote Display' : 'Remote Display $v',
+                      v.isEmpty ? 'Remote Display MC' : 'Remote Display MC $v',
                       style: TextStyle(
                           color: ui.fgSoft,
                           fontSize: 12,
@@ -1112,9 +1112,10 @@ class _ClientHomeState extends State<ClientHome>
                           UpdateCheck.releasesPage,
                           color: ui.accentSoft),
                 ),
-                // AGPL-3.0 §5(a): a modified version says so, with a date.
+                // AGPL-3.0 §5(a): a modified version says so, with a date
+                // (decision 0036).
                 Text(
-                    'Modified version of Remote Display (p-aq), since Oct 2026',
+                    'An independent fork of Remote Display (p-aq), since Oct 2026',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: ui.muted, fontSize: 12)),
                 Text('Built on RustDesk · AGPL-3.0',
@@ -1128,12 +1129,13 @@ class _ClientHomeState extends State<ClientHome>
               spacing: 14,
               runSpacing: 4,
               children: [
-                _aboutLink(ui, 'remotedisplay.app', 'https://remotedisplay.app'),
-                // This version's source, not the original's (AGPL-3.0).
+                // This version's source, not the original's (AGPL-3.0), and
+                // this fork's issues: questions don't go to the original (#90).
                 _aboutLink(
                     ui, 'Source code', 'https://github.com/p-aq/remotedisplay'),
-                _aboutLink(ui, 'info@remotedisplay.app',
-                    'mailto:info@remotedisplay.app'),
+                _aboutLink(ui, 'Issues',
+                    'https://github.com/p-aq/remotedisplay/issues'),
+                _aboutLink(ui, 'Original project', 'https://remotedisplay.app'),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1325,7 +1327,7 @@ class _ClientHomeState extends State<ClientHome>
               child: Text(
                 'No reply to network discovery: computers are found by their '
                 'open port only. A firewall on this computer may be blocking '
-                'the UDP replies to Remote Display (allow the app for inbound '
+                'the UDP replies to Remote Display MC (allow the app for inbound '
                 'UDP).',
                 style: TextStyle(color: ui.muted, fontSize: 12),
               ),
@@ -1408,7 +1410,7 @@ class _ClientHomeState extends State<ClientHome>
                     // As in the connect sheet: the server app's Permanent
                     // password (Setup, Settings).
                     helperText:
-                        'The password set in Remote Display Server on the Mac.',
+                        'The password set in Remote Display MC Server on the Mac.',
                     helperStyle: TextStyle(color: ui.muted, fontSize: 12)),
             onSubmitted: (_) => go(),
           ),

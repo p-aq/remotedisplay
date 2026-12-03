@@ -6,10 +6,10 @@
     <true/>
     <key>com.apple.security.application-groups</key>
     <array>
-        <string>@TEAM_ID@.app.remotedisplay.server</string>
+        <string>@TEAM_ID@.io.github.p-aq.rdmc.server</string>
     </array>
     <key>com.apple.application-identifier</key>
-    <string>@TEAM_ID@.app.remotedisplay.server.camera</string>
+    <string>@TEAM_ID@.io.github.p-aq.rdmc.server.camera</string>
     <key>com.apple.developer.team-identifier</key>
     <string>@TEAM_ID@</string>
 </dict>

@@ -1,16 +1,16 @@
 // Remote Display live-session test (../README.md, decision 0033): starts Remote Display
-// Camera's sink stream the way remotedisplayd does, then stops it after 0.3 s, or after the
+// Camera's sink stream the way rdmcd does, then stops it after 0.3 s, or after the
 // seconds given (`./p1 30`), sending no frames. The extension logs whether it accepted this
 // process as a feeder, and why not. Held for a while, it shows whether the extension keeps
 // the sink for one feeder at a time and whether the app names it (decision 0033, option 2).
 // Build it several ways to see what the extension makes of each (decision 0033):
 //
 //   cc() { xcrun clang -fobjc-arc -framework CoreMediaIO -framework CoreMedia -framework Foundation "$@"; }
-//   cc sink_probe.m -o p1 && codesign -s - -f --identifier app.remotedisplay.probe p1        # ad-hoc
-//   cc sink_probe.m -o p2 && codesign -s "$SIGN_ID" -f -o runtime --identifier app.remotedisplay.probe p2
-//   cc sink_probe.m -o p5 && codesign -s - -f --identifier app.remotedisplay.server p5       # a spoof
+//   cc sink_probe.m -o p1 && codesign -s - -f --identifier io.github.p-aq.rdmc.probe p1        # ad-hoc
+//   cc sink_probe.m -o p2 && codesign -s "$SIGN_ID" -f -o runtime --identifier io.github.p-aq.rdmc.probe p2
+//   cc sink_probe.m -o p5 && codesign -s - -f --identifier io.github.p-aq.rdmc.server p5       # a spoof
 //   ./p1; ./p2; ./p5
-//   /usr/bin/log show --last 1m --predicate 'subsystem == "app.remotedisplay.server.camera"'
+//   /usr/bin/log show --last 1m --predicate 'subsystem == "io.github.p-aq.rdmc.server.camera"'
 #import <CoreMediaIO/CMIOHardware.h>
 #import <Foundation/Foundation.h>
 #include <stdio.h>

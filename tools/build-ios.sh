@@ -6,11 +6,13 @@
 #   --install  installs and launches on the device (UDID from `xcrun devicectl list devices`;
 #              without a UDID it uses the first available iPad/iPhone)
 #
-# Requirements: Xcode logged into the Apple account (automatic signing, team K45698KZ4W =
-# "Samuel Rioja"), device paired with Xcode and in developer mode, Flutter 3.24.5
-# in ~/flutter, Rust target aarch64-apple-ios, vcpkg in ~/vcpkg. The client/ios/ runner is
-# a copy of the engine's with bundle id app.remotedisplay.client, its own team, and paths to
-# engine/rustdesk (liblibrustdesk.a). No push/wifi-info in entitlements.
+# Requirements: Xcode logged into the Apple account of the signing team (automatic signing;
+# the team comes from server-mac/team-id.sh: RD_TEAM_ID in the environment or in the
+# private ~/.config/remotedisplay/signing.env, and is written to the ignored
+# client/ios/Flutter/Signing.xcconfig), device paired with Xcode and in developer mode,
+# Flutter 3.24.5 in ~/flutter, Rust target aarch64-apple-ios, vcpkg in ~/vcpkg. The
+# client/ios/ runner is a copy of the engine's with bundle id io.github.p-aq.rdmc.client and
+# paths to engine/rustdesk (liblibrustdesk.a). No push/wifi-info in entitlements.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,6 +53,13 @@ ls -la target/aarch64-apple-ios/release/liblibrustdesk.a
 
 echo "*** iOS app (flutter build ios --release, automatic signing)"
 cd "$ROOT/client"
+# The team is never in the repository (decision 0036): the project includes this ignored file.
+TEAM="$("$ROOT/server-mac/team-id.sh")"
+if [ -n "$TEAM" ]; then
+  printf 'DEVELOPMENT_TEAM = %s\n' "$TEAM" > ios/Flutter/Signing.xcconfig
+elif [ ! -f ios/Flutter/Signing.xcconfig ]; then
+  echo "ERROR: no signing team: set RD_TEAM_ID (server-mac/team-id.sh)" >&2; exit 1
+fi
 cp "$ENGINE/flutter/macos/Runner/bridge_generated.h" ios/Runner/bridge_generated.h
 flutter pub get
 flutter build ios --release
@@ -64,5 +73,5 @@ if [ "$DO_INSTALL" = 1 ]; then
   [ -n "$UDID" ] || { echo "ERROR: no paired iPad/iPhone available" >&2; exit 1; }
   echo "*** installing on $UDID"
   xcrun devicectl device install app --device "$UDID" "$APP"
-  xcrun devicectl device process launch --device "$UDID" app.remotedisplay.client
+  xcrun devicectl device process launch --device "$UDID" io.github.p-aq.rdmc.client
 fi

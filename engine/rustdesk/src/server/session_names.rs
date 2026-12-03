@@ -2,8 +2,8 @@
 //
 // The server app lists the engine's connections with lsof, as `ip:port`. A connection
 // whose controller logs in adds that controller's name under its address here, and the
-// `--server` writes them all to remotedisplay-sessions.json on the same 2 s loop as
-// remotedisplay-perms.json, so the app's Active sessions and menu can say who it is.
+// `--server` writes them all to rdmc-sessions.json on the same 2 s loop as
+// rdmc-perms.json, so the app's Active sessions and menu can say who it is.
 
 use super::device_forward::MAX_NAME;
 use std::{

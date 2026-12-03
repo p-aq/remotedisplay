@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Mac-side release: produces in release/out/ the artifacts that can only be
 # built/signed on the Mac (graphical session: codesign needs the keychain):
-#   RemoteDisplay-<ver>-android-arm64.apk        Android client (build-android.sh)
-#   RemoteDisplay-<ver>-macos-client.dmg         macOS client (client/build-sign.sh + hdiutil)
-#   RemoteDisplay-Server-<ver>-macos.dmg         Remote Display Server.app (server-mac/make sign)
-#   RemoteDisplay-<ver>-ios.ipa                  iOS client signed with the development cert
+#   RDMC-<ver>-android-arm64.apk         Android client (build-android.sh)
+#   RDMC-<ver>-macos-client.dmg          macOS client (client/build-sign.sh + hdiutil)
+#   RDMC-Server-<ver>-macos.dmg          Remote Display MC Server.app (server-mac/make sign)
+#   RDMC-<ver>-ios.ipa                   iOS client signed with the development cert
 # With --upload it publishes them itself; release/release-fetch-mac.ps1 on the Windows PC is
 # the alternative when the Mac's gh can't publish (scp, then upload from there).
 #
@@ -34,7 +34,7 @@ if [ "$PLIST_VER" != "$APPLE_VER" ] || [ "$PLIST_BUILD" != "$BUILD" ]; then
 fi
 # Homebrew first: over a non-interactive SSH session the PATH doesn't include it and gh/others don't show up.
 export PATH="$HOME/flutter/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-echo "Remote Display $VER"
+echo "Remote Display MC $VER"
 
 SKIP_ANDROID=0; SKIP_IOS=0; SKIP_CLIENT=0; SKIP_SERVER=0; SKIP_NOTARIZE=0; UPLOAD=0
 for a in "$@"; do case "$a" in --skip-android) SKIP_ANDROID=1;; --skip-ios) SKIP_IOS=1;; --skip-client) SKIP_CLIENT=1;; --skip-server) SKIP_SERVER=1;; --skip-notarize) SKIP_NOTARIZE=1;; --upload) UPLOAD=1;; esac; done
@@ -54,7 +54,7 @@ ENV_TEAM_ID="${RD_TEAM_ID-}"; ENV_RELEASE_REPO="${RD_RELEASE_REPO-}"
 NOTARY_PROFILE="${RD_NOTARY_PROFILE:-remotedisplay-notary}"
 # The team (RD_TEAM_ID in signing.env for a fork; never in the repository) signs the Mac builds
 # and goes into the server's designated requirement and entitlements, so make sign gets it too.
-# iOS keeps the Xcode project's DEVELOPMENT_TEAM (release/README.md).
+# iOS gets it from tools/build-ios.sh, which writes client/ios/Flutter/Signing.xcconfig.
 TEAM_ID="$("$ROOT/server-mac/team-id.sh")"
 SIGN_ID="$("$ROOT/server-mac/sign-identity.sh" "$TEAM_ID")" || SIGN_ID=""
 # Where --upload publishes. The apps' update checks are compiled in (client/lib/update_check.dart,
@@ -123,18 +123,18 @@ export VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"   # scrap/build.rs needs libyuv f
 # 1) Android
 if [ $SKIP_ANDROID = 0 ]; then
   bash "$ROOT/tools/build-android.sh"
-  cp "$ROOT/tools/out/remotedisplay-client-android-arm64.apk" "$OUT/RemoteDisplay-$VER-android-arm64.apk"
-  echo "apk: $OUT/RemoteDisplay-$VER-android-arm64.apk"
+  cp "$ROOT/tools/out/remotedisplay-client-android-arm64.apk" "$OUT/RDMC-$VER-android-arm64.apk"
+  echo "apk: $OUT/RDMC-$VER-android-arm64.apk"
 fi
 
 # 2) macOS client (signed by build-sign.sh with the team's identity, hardened runtime)
 if [ $SKIP_CLIENT = 0 ]; then
   ( cd "$ROOT/client" && SIGN_ID="$SIGN_ID" bash ./build-sign.sh )
-  CLIENT_APP="$ROOT/client/build/macos/Build/Products/Release/RemoteDisplay.app"
-  STAGED="$ROOT/client/build/macos/Build/Products/Release/Remote Display.app"
+  CLIENT_APP="$ROOT/client/build/macos/Build/Products/Release/RemoteDisplayMC.app"
+  STAGED="$ROOT/client/build/macos/Build/Products/Release/Remote Display MC.app"
   rm -rf "$STAGED"; cp -R "$CLIENT_APP" "$STAGED"
   notarize_app "$STAGED"
-  make_dmg "$STAGED" "$OUT/RemoteDisplay-$VER-macos-client.dmg" "Remote Display"
+  make_dmg "$STAGED" "$OUT/RDMC-$VER-macos-client.dmg" "Remote Display MC"
 fi
 
 # 3) macOS Server (stable signing by the team; the identity lives in the dedicated
@@ -143,22 +143,22 @@ if [ $SKIP_SERVER = 0 ]; then
   ENGINE_BIN="${ENGINE_BIN:-$ROOT/engine/rustdesk/target/release/rustdesk}"
   ( cd "$ROOT/server-mac" && make sign ENGINE_BIN="$ENGINE_BIN" TEAM_ID="$TEAM_ID" ${SIGN_ID:+SIGN_ID="$SIGN_ID"} \
       ${RD_SERVER_PROFILE:+APP_PROFILE="$RD_SERVER_PROFILE"} ${RD_CAMERA_PROFILE:+EXT_PROFILE="$RD_CAMERA_PROFILE"} )
-  notarize_app "$ROOT/server-mac/.build/Remote Display Server.app"
-  make_dmg "$ROOT/server-mac/.build/Remote Display Server.app" "$OUT/RemoteDisplay-Server-$VER-macos.dmg" "Remote Display Server"
+  notarize_app "$ROOT/server-mac/.build/Remote Display MC Server.app"
+  make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server"
 fi
 
 # 4) iOS: signed build (development) packaged as a .ipa (Payload/). Install with
-#    xcrun devicectl device install app --device <UDID> RemoteDisplay-<ver>-ios.ipa
+#    xcrun devicectl device install app --device <UDID> RDMC-<ver>-ios.ipa
 #    (or Finder / Apple Configurator). The device must be in the development profile.
 if [ $SKIP_IOS = 0 ]; then
   bash "$ROOT/tools/build-ios.sh"
   IOS_APP="$ROOT/client/build/ios/iphoneos/Runner.app"
   stage=$(mktemp -d); mkdir -p "$stage/Payload"; cp -R "$IOS_APP" "$stage/Payload/"
-  ( cd "$stage" && rm -f "$OUT/RemoteDisplay-$VER-ios.ipa" && zip -qr "$OUT/RemoteDisplay-$VER-ios.ipa" Payload )
-  rm -rf "$stage"; echo "ipa: $OUT/RemoteDisplay-$VER-ios.ipa"
+  ( cd "$stage" && rm -f "$OUT/RDMC-$VER-ios.ipa" && zip -qr "$OUT/RDMC-$VER-ios.ipa" Payload )
+  rm -rf "$stage"; echo "ipa: $OUT/RDMC-$VER-ios.ipa"
 fi
 
-echo "OK -> $OUT"; ls -la "$OUT" | grep -E "RemoteDisplay-"
+echo "OK -> $OUT"; ls -la "$OUT" | grep -E "RDMC-"
 
 # 5) Upload to GitHub Releases in $RELEASE_REPO (gh authenticated as an account that can publish there).
 if [ "$UPLOAD" = 1 ]; then
@@ -179,10 +179,10 @@ if [ "$UPLOAD" = 1 ]; then
     echo "ERROR: $TAG in $RELEASE_REPO is commit $TAG_SHA, not $SHA; bump the version"; exit 1
   fi
   if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-    gh release create "$TAG" --repo "$RELEASE_REPO" --target "$SHA" --title "Remote Display $VER" --notes "Build $VER."
+    gh release create "$TAG" --repo "$RELEASE_REPO" --target "$SHA" --title "Remote Display MC $VER" --notes "Build $VER."
   fi
   # Upload only THIS version's artifacts (don't overwrite Windows's if they're already there).
-  FILES=("$OUT"/RemoteDisplay-*"$VER"-*)   # "-*": 1.0.16-paq.1 leaves 1.0.16-paq.10's files out
+  FILES=("$OUT"/RDMC-*"$VER"-*)   # "-*": 1.0.16-paq.1 leaves 1.0.16-paq.10's files out
   [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" --repo "$RELEASE_REPO" --clobber
   echo "uploaded to GitHub Releases ($TAG)"
 fi

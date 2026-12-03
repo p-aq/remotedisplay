@@ -1,4 +1,4 @@
-# Windows release for Remote Display: builds the client (Dart), ensures the engine DLL,
+# Windows release for Remote Display MC: builds the client (Dart), ensures the engine DLL,
 # assembles the portable ZIP and the Inno Setup installer in release/out/, and optionally
 # uploads everything to a GitHub Release of the repo (private) with `gh`.
 #
@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 $version = ((Get-Content (Join-Path $client 'pubspec.yaml') | Select-String '^version:') -replace 'version:\s*', '' -split '\+')[0].Trim()
 if (-not $Tag) { $Tag = "v$version" }
-Write-Host "Remote Display $version  (tag $Tag)"
+Write-Host "Remote Display MC $version  (tag $Tag)"
 
 if (-not $SkipBuild) {
   $env:PATH = "C:\Users\sam\fvm\versions\3.24.5\bin;$env:PATH"
@@ -49,7 +49,7 @@ Copy-Item (Join-Path $root 'LICENSE') (Join-Path $release 'LICENSE.txt') -Force
 Copy-Item (Join-Path $root 'NOTICE.md') (Join-Path $release 'NOTICE.md') -Force
 
 # 1) Portable ZIP (the Release folder runs from anywhere, no install needed)
-$zip = Join-Path $out "RemoteDisplay-$version-windows-x64-portable.zip"
+$zip = Join-Path $out "RDMC-$version-windows-x64-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zip -CompressionLevel Optimal
 Write-Host "portable: $zip"
@@ -59,7 +59,7 @@ $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", 'C:\Program Files 
 if (-not $iscc) { throw 'ISCC.exe not found (winget install JRSoftware.InnoSetup)' }
 & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$release" "/DOutDir=$out" (Join-Path $root 'release\windows\remotedisplay.iss')
 if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
-$setup = Join-Path $out "RemoteDisplay-Setup-$version.exe"
+$setup = Join-Path $out "RDMC-Setup-$version.exe"
 Write-Host "installer: $setup"
 
 # 3) GitHub Release (private repo: only collaborators can see it)
@@ -74,7 +74,7 @@ if ($Upload) {
   gh release view $Tag --repo $Repo *> $null; $exists = ($LASTEXITCODE -eq 0)
   $ErrorActionPreference = $prev
   if (-not $exists) {
-    gh release create $Tag --repo $Repo --target $sha --title "Remote Display $version" --notes "Build $version. Windows: installer + portable. Mac/Android/iOS: see assets." | Out-Null
+    gh release create $Tag --repo $Repo --target $sha --title "Remote Display MC $version" --notes "Build $version. Windows: installer + portable. Mac/Android/iOS: see assets." | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
     Write-Host "release $Tag created"
   }

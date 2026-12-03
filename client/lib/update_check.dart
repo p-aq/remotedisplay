@@ -28,7 +28,7 @@ class UpdateCheck {
         ..connectionTimeout = const Duration(seconds: 8);
       final req = await client.getUrl(Uri.parse(releasesApi));
       req.headers.set('Accept', 'application/vnd.github+json');
-      req.headers.set('User-Agent', 'RemoteDisplay/${info.version}');
+      req.headers.set('User-Agent', 'RemoteDisplayMC/${info.version}');
       final res = await req.close().timeout(const Duration(seconds: 12));
       if (res.statusCode == 200) {
         final body = await res.transform(utf8.decoder).join();

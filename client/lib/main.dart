@@ -138,7 +138,7 @@ Future<void> main(List<String> args) async {
 
   // Links that arrive while the app is already running. Two paths, both
   // ending in flutter_hbb's handleUriLink:
-  //  - remotedisplay://connection/new/<ip>?password=… opened from the system
+  //  - rdmc://connection/new/<ip>?password=… opened from the system
   //    (Finder, browser, `open`): the uni_links plugin delivers it here;
   //  - `remotedisplay --connect <ip> --password <pw>` from a second process:
   //    the engine forwards it over the `_url` IPC socket as the global
@@ -159,7 +159,7 @@ Future<void> main(List<String> args) async {
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     await restoreWindowPosition(WindowType.Main);
     // Direct launch (`remotedisplay --connect <ip> [--password <pw>]`,
-    // shortcuts/scripts) or launched by a remotedisplay:// link: resolved by
+    // shortcuts/scripts) or launched by a rdmc:// link: resolved by
     // flutter_hbb's plumbing and the home is not shown — same behavior as the
     // engine's main.
     final handledByUniLinks = await initUniLinks();
@@ -171,7 +171,7 @@ Future<void> main(List<String> args) async {
     await windowManager.show();
     await windowManager.focus();
     await windowManager.setOpacity(1);
-    await windowManager.setTitle('Remote Display');
+    await windowManager.setTitle('Remote Display MC');
     setResizable(true);
     await windowManager.setMaximizable(false);
   });
@@ -313,7 +313,7 @@ void _runClientApp({Widget home = const ClientHome()}) {
       child: GetMaterialApp(
         navigatorKey: globalKey,
         debugShowCheckedModeBanner: false,
-        title: 'Remote Display',
+        title: 'Remote Display MC',
         // Mobile (tablet/OLED phone): ALWAYS dark with pure black backgrounds
         // (pixel off) — don't follow the system theme like on desktop.
         // All popups (password, informational) carry our own style.
@@ -376,7 +376,7 @@ Future<void> _runTrackpad() async {
   await hbb.initEnv(kAppTypeMain);
   runApp(MaterialApp(
     debugShowCheckedModeBanner: false,
-    title: 'Remote Display Trackpad',
+    title: 'Remote Display MC Trackpad',
     theme: ThemeData.dark(),
     home: const TrackpadScreen(),
   ));
@@ -394,7 +394,7 @@ Future<void> _runExtScreen() async {
   await hbb.initEnv('extscreen');
   runApp(MaterialApp(
     debugShowCheckedModeBanner: false,
-    title: 'Remote Display External Screen',
+    title: 'Remote Display MC External Screen',
     theme: ThemeData.dark(),
     home: const ExternalScreenView(),
   ));

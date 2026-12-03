@@ -106,7 +106,7 @@ import Flutter
   /// URL / source app arrive in UIScene.ConnectionOptions instead. SceneDelegate
   /// converts them and replays the launch so every plugin sees exactly one
   /// didFinishLaunching per scene connection, now with the data (uni_links:
-  /// initialLink for a cold start by remotedisplay://…). Routed through our
+  /// initialLink for a cold start by rdmc://…). Routed through our
   /// override so the `super` call resolves exactly like the one Flutter's
   /// template makes.
   func replayLaunch(options: [UIApplication.LaunchOptionsKey: Any]) {

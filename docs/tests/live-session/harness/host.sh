@@ -1,40 +1,41 @@
 #!/bin/bash
-# Remote Display live-session test (../README.md), on the Mac that hosts. AirDrop it in
-# one folder with the server app (server-mac/.build/Remote Display Server.app), then run
+# Remote Display MC live-session test (../README.md), on the Mac that hosts. AirDrop it in
+# one folder with the server app (server-mac/.build/Remote Display MC Server.app), then run
 # from Terminal there:
 #
 #   bash host.sh before   notes what's on this Mac, then moves the app to /Applications
 #   bash host.sh after    removes only what the test added, and shows what differs
 #
-# It stops at "before" if Remote Display is already here, so it never deletes
-# anything the test didn't add: "before" leaves installed.txt beside this script once
-# the app is in place, "after" removes only with that file there, and deletes it when
-# nothing of the test is left. Remote Display Camera can only be removed by the app
+# It stops at "before" if Remote Display MC is already here, so it never deletes
+# anything the test didn't add. The original Remote Display can stay: its files have
+# other names (decision 0036), but its server must be off, or port 21118 is taken.
+# "before" leaves installed.txt beside this script once the app is in place, "after"
+# removes only with that file there, and deletes it when nothing of the test is left. Remote Display Camera can only be removed by the app
 # (Settings › Remove Camera and Microphone), so "after" stops while it's still installed:
 # deleting the app first would leave the extension behind.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 MARK="$DIR/installed.txt"
-APP="/Applications/Remote Display Server.app"
+APP="/Applications/Remote Display MC Server.app"
 DRIVER="/Library/Audio/Plug-Ins/HAL/RemoteDisplayMicrophone.driver"
-ID=app.remotedisplay.server
+ID=io.github.p-aq.rdmc.server
 CAMERA_ID=$ID.camera
 OURS=(
   "$APP"
   "$HOME/Library/LaunchAgents/$ID.plist"
-  "$HOME/Library/Preferences/RemoteDisplay"
+  "$HOME/Library/Preferences/RemoteDisplayMC"
   "$HOME/Library/Preferences/$ID.plist"
-  "$HOME/Library/Logs/RemoteDisplayServer"
-  "$HOME/Library/Logs/RemoteDisplay"
-  "$HOME/Library/Application Support/remotedisplay-forwarding.json"
-  "$HOME/Library/Application Support/remotedisplay-perms.json"
-  "$HOME/Library/Application Support/remotedisplay-sessions.json"
+  "$HOME/Library/Logs/RemoteDisplayMCServer"
+  "$HOME/Library/Logs/RemoteDisplayMC"
+  "$HOME/Library/Application Support/rdmc-forwarding.json"
+  "$HOME/Library/Application Support/rdmc-perms.json"
+  "$HOME/Library/Application Support/rdmc-sessions.json"
   "$HOME/Library/Saved Application State/$ID.savedState"
   "$HOME/Library/Caches/$ID"
   "$HOME/Library/HTTPStorages/$ID"
   "$HOME/Library/HTTPStorages/$ID.binarycookies"
-  "/tmp/RemoteDisplay-$(id -u)"
-  "/tmp/RemoteDisplay-service"
+  "/tmp/RemoteDisplayMC-$(id -u)"
+  "/tmp/RemoteDisplayMC-service"
   "$DRIVER"
 )
 
@@ -80,7 +81,7 @@ before)
     echo "Stopped: this folder's test is still installed. \"bash host.sh after\" removes it."
     exit 1
   elif [ "$found" = 1 ]; then
-    echo "Stopped: Remote Display was already on this Mac. Tell Claude what's listed above."
+    echo "Stopped: Remote Display MC was already on this Mac. Tell Claude what's listed above."
     exit 1
   fi
   if lsof -nP -iTCP:21118 -sTCP:LISTEN 2>/dev/null | grep -q .; then
@@ -88,13 +89,13 @@ before)
     exit 1
   fi
   snapshot > "$DIR/before.txt"
-  mv "$DIR/Remote Display Server.app" /Applications/ || exit 1
+  mv "$DIR/Remote Display MC Server.app" /Applications/ || exit 1
   # AirDrop quarantines the app; this build isn't notarized, so Gatekeeper would block it.
   xattr -dr com.apple.quarantine "$APP"
   date > "$MARK"
   echo "Moved the app to /Applications. This Mac's addresses:"
   for i in en0 en1 en2; do ip=$(ipconfig getifaddr $i) && echo "  $i $ip"; done
-  echo "Saved what was here in $DIR/before.txt. Now open Remote Display Server from Applications."
+  echo "Saved what was here in $DIR/before.txt. Now open Remote Display MC Server from Applications."
   ;;
 after)
   if [ ! -f "$DIR/before.txt" ] || [ ! -f "$MARK" ]; then
@@ -112,7 +113,7 @@ after)
       ;;
     *)
       echo "Stopped: Remote Display Camera is still installed [${s//_/ }]."
-      echo "In Remote Display Server, open Settings and click Remove Camera and Microphone,"
+      echo "In Remote Display MC Server, open Settings and click Remove Camera and Microphone,"
       echo "then run this again. Nothing was removed."
       exit 1
       ;;
@@ -139,7 +140,7 @@ after)
   echo "== What differs from before (nothing below this line means all clean):"
   diff "$DIR/before.txt" "$DIR/after.txt"
   echo "== Check by hand in System Settings > Privacy & Security: remove any leftover"
-  echo "   Remote Display Server or remotedisplayd entry under Screen & System Audio Recording"
+  echo "   Remote Display MC Server or rdmcd entry under Screen & System Audio Recording"
   echo "   and Accessibility with the - button. Camera should list neither. Local Network may"
   echo "   keep an entry; macOS has no reset for it."
   if [ "$restart" = 1 ]; then

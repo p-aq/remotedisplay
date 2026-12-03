@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>app.remotedisplay.engine</string>
+    <string>io.github.p-aq.rdmc.engine</string>
     <key>ProgramArguments</key>
     <array>
         <string>__INSTALL_DIR__/rustdesk</string>

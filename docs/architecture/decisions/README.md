@@ -33,10 +33,10 @@ architecture README's change log (and its departures table, if it departs).
 | [0016](0016-camera-encoder-and-decoder-contract.md) | Camera encoder settings (low-latency, hardware required) and decoder contract (limits, outcomes, sanitizer fuzz) | Accepted | Extends |
 | [0017](0017-reserved-message-range-200.md) | Reserve `Message.union` 200–219 for Remote Display | Accepted | Departs |
 | [0018](0018-devices-menu-state-and-ffi.md) | The Devices menu hears the forward's state as a session event | Accepted | Departs |
-| [0019](0019-camera-extension-in-the-server-app.md) | Remote Display Camera ships in the server app, built by its Makefile; only remotedisplayd feeds it | Accepted | Departs (build); extends |
+| [0019](0019-camera-extension-in-the-server-app.md) | Remote Display Camera ships in the server app, built by its Makefile; only rdmcd feeds it | Accepted | Departs (build); extends |
 | [0020](0020-camera-lost-mid-forward.md) | A camera that goes away mid-forward ends the forward, and the host is told | Accepted | Extends |
 | [0021](0021-microphone-forward-on-the-host.md) | The host plays a microphone forward into Remote Display Microphone through its own jitter buffer | Accepted | Departs (not through `AudioHandler`); extends |
-| [0022](0022-vendored-cpal-excludes-own-audio.md) | cpal is vendored into the engine, and host sound leaves out remotedisplayd's own audio | Accepted | Extends; departs from upstream (cpal from git) |
+| [0022](0022-vendored-cpal-excludes-own-audio.md) | cpal is vendored into the engine, and host sound leaves out rdmcd's own audio | Accepted | Extends; departs from upstream (cpal from git) |
 | [0023](0023-controller-microphone-capture.md) | The controller captures its microphone per forward, not through the voice call's audio service | Accepted | Departs (not `start_voice_call()`); voice processing still to measure |
 | [0024](0024-devices-menu-microphone-row.md) | The Devices menu's Microphone row: no hot-plug event, a headphones hint, and none during a voice call | Accepted | Departs (no hot-plug event); extends |
 | [0025](0025-cpal-buffer-range-from-the-device.md) | The vendored cpal reads a device's buffer sizes from the device, as upstream cpal does | Accepted | Extends |
@@ -50,3 +50,4 @@ architecture README's change log (and its departures table, if it departs).
 | [0033](0033-who-may-feed-the-camera.md) | Who may feed Remote Display Camera, now that the extension can't ask macOS | Accepted | Changes 0019's feeder rule; keeps its goal |
 | [0034](0034-engine-opens-the-app.md) | The engine stays in Contents/MacOS and opens the app when macOS asks it to | Accepted | The engine handles open and reopen; keeps the shared code identity |
 | [0035](0035-fork-version-numbers.md) | The fork's versions are X.Y.Z-paq.N, and X.Y.Z.N where only numbers fit | Accepted | Outside the spec; departs from the plain X.Y.Z versions |
+| [0036](0036-remote-display-mc.md) | The fork is Remote Display MC, with identifiers of its own | Accepted | Outside the spec; departs from the original's name and identifiers |

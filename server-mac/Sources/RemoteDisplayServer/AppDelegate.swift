@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Posted by the engine (`MacRunHeadlessAppLoop` in the engine's `platform/macos.mm`).
-    static let showWindowRequest = Notification.Name("app.remotedisplay.server.showWindow")
+    static let showWindowRequest = Notification.Name("io.github.p-aq.rdmc.server.showWindow")
 
     @objc private func showWindowRequested(_ note: Notification) {
         showMainWindow()
@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let root = MainWindowView().environment(controller)
             let hosting = NSHostingController(rootView: root)
             let w = NSWindow(contentViewController: hosting)
-            w.title = "Remote Display Server"
+            w.title = "Remote Display MC Server"
             w.styleMask = [.titled, .closable, .miniaturizable]
             w.isReleasedWhenClosed = false
             w.setContentSize(NSSize(width: 560, height: 700))

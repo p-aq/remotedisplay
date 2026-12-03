@@ -31,7 +31,7 @@ ifneq ($(words $(HERE))$(wildcard $(HERE)/clap.m),1$(HERE)/clap.m)
 $(error Can't find this Makefile's folder; a path with spaces isn't supported. Got: $(HERE))
 endif
 BUILD      := $(HERE)/build
-BUNDLE_ID  := app.remotedisplay.spike.clap
+BUNDLE_ID  := io.github.p-aq.rdmc.spike.clap
 APP        := $(BUILD)/rd-clap.app
 BIN        := $(APP)/Contents/MacOS/rd-clap
 LOGS       := $(shell echo $${TMPDIR:-/tmp/})rd-clap

@@ -5,7 +5,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>app.remotedisplay.spike.clap</string>
+    <string>io.github.p-aq.rdmc.spike.clap</string>
     <key>CFBundleName</key>
     <string>rd-clap</string>
     <key>CFBundleExecutable</key>
@@ -15,6 +15,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Remote Display's latency test records a reference microphone and Remote Display Microphone while you clap, and keeps nothing.</string>
+    <string>Remote Display MC's latency test records a reference microphone and Remote Display Microphone while you clap, and keeps nothing.</string>
 </dict>
 </plist>

@@ -64,6 +64,6 @@ echo "*** app ready: $APP"
 
 if [ "$DO_INSTALL" = 1 ]; then
   xcrun simctl install booted "$APP"
-  echo "*** installed. Launch:  xcrun simctl launch booted app.remotedisplay.client"
-  echo "*** connect:  xcrun simctl openurl booted 'rustdesk://connection/new/<ip>?password=<pw>'"
+  echo "*** installed. Launch:  xcrun simctl launch booted io.github.p-aq.rdmc.client"
+  echo "*** connect:  xcrun simctl openurl booted 'rdmc://connection/new/<ip>?password=<pw>'"
 fi

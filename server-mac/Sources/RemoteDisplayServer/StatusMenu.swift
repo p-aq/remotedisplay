@@ -34,7 +34,7 @@ struct StatusMenu: View {
             Label("Microphone from \(sender)", systemImage: "mic.fill")
         }
         Divider()
-        Button("Open Remote Display Server…") { AppDelegate.shared?.showMainWindow() }
+        Button("Open Remote Display MC Server…") { AppDelegate.shared?.showMainWindow() }
             .keyboardShortcut("o")
         Divider()
         Toggle("Service Active", isOn: Binding(
@@ -42,9 +42,9 @@ struct StatusMenu: View {
         Toggle("Open at Login", isOn: Binding(
             get: { c.launchAtLogin }, set: { c.setLaunchAtLogin($0) }))
         Divider()
-        Button("Quit Remote Display Server") { NSApp.terminate(nil) }
+        Button("Quit Remote Display MC Server") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
         Divider()
-        Text("Remote Display Server \(c.versionLabel)")
+        Text("Remote Display MC Server \(c.versionLabel)")
     }
 }

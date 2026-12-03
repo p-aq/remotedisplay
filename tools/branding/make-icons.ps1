@@ -184,7 +184,7 @@ foreach ($d in $droid.Keys) {
   SavePng $mGlyph $droid[$d] (Join-Path $dir 'ic_stat_logo.png')
 }
 
-# macOS: icns for the client and for Remote Display Server.app
+# macOS: icns for the client and for Remote Display MC Server.app
 $macDir = Join-Path $out 'macos'; New-Item -ItemType Directory -Force $macDir | Out-Null
 foreach ($s in 16, 32, 64, 128, 256, 512, 1024) { SavePng $mMac $s (Join-Path $macDir "mac-$s.png") }
 # NOTE: do NOT emit 'icp4'/'icp5' (16/32 at 1x) with PNG: macOS interprets them as raw

@@ -12,7 +12,7 @@
     <key>CFBundleIconFile</key>
     <string>RemoteDisplay.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>app.remotedisplay.server.mic</string>
+    <string>io.github.p-aq.rdmc.server.mic</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

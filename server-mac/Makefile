@@ -1,5 +1,5 @@
 APP_NAME    = RemoteDisplayServer
-BUNDLE_NAME = Remote Display Server
+BUNDLE_NAME = Remote Display MC Server
 OUT_DIR     = .build
 # Where `swift build` puts the universal binary: .build/apple/Products/Release up to
 # Xcode 26, .build/out/Products/Release since Xcode 27. Ask SwiftPM rather than assume,
@@ -14,7 +14,7 @@ INFO_PLIST  = Info.plist
 
 # The engine binary (server, no flutter). Built separately with:
 #   cargo build --release --bin rustdesk   (in the fork)
-# Copied into the bundle as remotedisplayd.
+# Copied into the bundle as rdmcd.
 ENGINE_BIN ?= $(HOME)/dev/rustdesk/target/release/rustdesk
 
 # STABLE signing identity (TCC permissions survive rebuilds), chosen by TEAM through
@@ -23,12 +23,13 @@ ENGINE_BIN ?= $(HOME)/dev/rustdesk/target/release/rustdesk
 # that was the certificate of another organisation. Stable signing + SAME identity for
 # app and engine = a single permission that persists. Override with SIGN_ID=... or TEAM_ID=...
 # The team comes from team-id.sh: RD_TEAM_ID in the environment or in the private
-# ~/.config/remotedisplay/signing.env, else the original project's. Asked once per run.
+# ~/.config/remotedisplay/signing.env. Asked once per run. Without one, sign-identity.sh
+# finds no identity and the build is signed ad hoc.
 ifeq ($(origin TEAM_ID),undefined)
 TEAM_ID := $(shell ./team-id.sh)
 endif
 SIGN_ID ?= $(shell ./sign-identity.sh $(TEAM_ID))
-CODE_ID := app.remotedisplay.server
+CODE_ID := io.github.p-aq.rdmc.server
 # Explicit designated requirement keyed on identifier + team only. codesign's default one also
 # pins the certificate KIND (Apple Development vs Developer ID), and TCC stores that requirement
 # when a permission is granted: switching kinds would invalidate Screen Recording and
@@ -60,7 +61,7 @@ SHORT_VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionS
 # HAL plug-in built from BlackHole's unmodified source with these constants, the ones
 # the Phase 0 harness measured (docs/tests/virtual-mic/harness) except that it can be the
 # default input (decision 0031). An input-only device apps read, and its hidden
-# output-only twin that remotedisplayd plays into; BlackHole mirrors one into the other.
+# output-only twin that rdmcd plays into; BlackHole mirrors one into the other.
 # A hidden device can't be a default device, and one with no output can't be the
 # default output, so only Sound > Input lists it. It needs no provisioning profile, so
 # every build bundles it, and Setup's Microphone row copies it to
@@ -117,8 +118,8 @@ bundle: build driver $(if $(filter yes,$(CAMERA)),camera)
 	@test -n "$(BUILD_DIR)" || { echo "ERROR: swift build gave no binary path"; exit 1; }
 	@cp "$(BINARY)" "$(MACOS_DIR)/$(APP_NAME)"
 	@test -x "$(ENGINE_BIN)" || { echo "ERROR: ENGINE_BIN=$(ENGINE_BIN) does not exist (build the engine first)"; exit 1; }
-	@cp "$(ENGINE_BIN)" "$(MACOS_DIR)/remotedisplayd"
-	@chmod +x "$(MACOS_DIR)/remotedisplayd"
+	@cp "$(ENGINE_BIN)" "$(MACOS_DIR)/rdmcd"
+	@chmod +x "$(MACOS_DIR)/rdmcd"
 	@cp "$(INFO_PLIST)" "$(CONTENTS)/Info.plist"
 	@test -f AppIcon.icns && cp AppIcon.icns "$(RES_DIR)/AppIcon.icns" || true
 	@mkdir -p "$(DRIVER_BUNDLE)/Contents/MacOS" "$(DRIVER_BUNDLE)/Contents/Resources"
@@ -143,6 +144,11 @@ endif
 	@echo "Built $(APP_BUNDLE)"
 
 sign: bundle
+ifneq ($(strip $(SIGN_ID)),)
+ifeq ($(strip $(TEAM_ID)),)
+	$(error SIGN_ID is set but no team is: set TEAM_ID or RD_TEAM_ID (team-id.sh))
+endif
+endif
 ifeq ($(strip $(SIGN_ID)),)
 	@echo "WARNING: no stable identity — ad-hoc signing (TCC permissions are invalidated on every rebuild)"
 	@# --deep doesn't count Library/Audio as nested code, so the driver is signed on its own.
@@ -162,7 +168,7 @@ endif
 	@# and codesign doesn't count Library/Audio as nested code.
 	@codesign --sign "$(SIGN_ID)" --identifier "$(DRIVER_ID)" --options runtime --timestamp \
 	  --force "$(DRIVER_BUNDLE)"
-	@codesign $(SIGN_FLAGS) --entitlements Entitlements.plist "$(MACOS_DIR)/remotedisplayd"
+	@codesign $(SIGN_FLAGS) --entitlements Entitlements.plist "$(MACOS_DIR)/rdmcd"
 	@codesign $(SIGN_FLAGS) --entitlements "$(APP_ENTITLEMENTS)" "$(MACOS_DIR)/$(APP_NAME)"
 	@codesign $(SIGN_FLAGS) --entitlements "$(APP_ENTITLEMENTS)" "$(APP_BUNDLE)"
 	@# -v also checks the designated requirement: a SIGN_ID of another team than TEAM_ID fails here.

@@ -923,7 +923,7 @@ extern "C" bool MacSetPrivacyMode(bool on) {
 // harness/mirror_enum_test2.mm: only NSApp's event loop refreshes them; CFRunLoopRunInMode
 // does not). [NSApp run] also drains the GCD main queue, which input injection uses.
 //
-// Opening the app reaches the engine: the engine runs from Remote Display Server's
+// Opening the app reaches the engine: the engine runs from Remote Display MC Server's
 // Contents/MacOS with the app's identifier, so the Accessibility and Screen Recording macOS
 // grants the app cover it (from Contents/Helpers, Accessibility is keyed by the engine's
 // own path), and Launch Services takes it for the app. Opening the app while the engine
@@ -955,7 +955,7 @@ static NSString *RDAppProgram() {
             NSLog(@"remotedisplay: reopen: the app runs, asking it to show its window");
             // A notification, not an Apple event: that would need Automation permission.
             [[NSDistributedNotificationCenter defaultCenter]
-                postNotificationName:@"app.remotedisplay.server.showWindow"
+                postNotificationName:@"io.github.p-aq.rdmc.server.showWindow"
                               object:nil
                             userInfo:nil
                   deliverImmediately:YES];
@@ -979,7 +979,7 @@ static NSString *RDAppProgram() {
 }
 @end
 
-// Only inside an app bundle whose own program is another binary (Remote Display Server's),
+// Only inside an app bundle whose own program is another binary (Remote Display MC Server's),
 // not for a bare `rustdesk` or an app that is this binary.
 static void RDOpenTheAppOnOpen() {
     NSString *program = RDAppProgram();
