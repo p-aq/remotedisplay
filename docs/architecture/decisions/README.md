@@ -51,3 +51,4 @@ architecture README's change log (and its departures table, if it departs).
 | [0034](0034-engine-opens-the-app.md) | The engine stays in Contents/MacOS and opens the app when macOS asks it to | Accepted | The engine handles open and reopen; keeps the shared code identity |
 | [0035](0035-fork-version-numbers.md) | The fork's versions are X.Y.Z-paq.N, and X.Y.Z.N where only numbers fit | Accepted | Outside the spec; departs from the plain X.Y.Z versions |
 | [0036](0036-remote-display-mc.md) | The fork is Remote Display MC, with identifiers of its own | Accepted | Outside the spec; departs from the original's name and identifiers |
+| [0037](0037-source-offer-for-remote-users.md) | Remote users get the source offer from this fork's controller, the README and NOTICE | Accepted; §13 for other controllers open (#92) | Outside the spec |
