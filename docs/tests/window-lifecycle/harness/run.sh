@@ -81,7 +81,7 @@ run() {
     sleep 4.5
     # Another app's dialog takes focus and covers neither window, as macOS's camera
     # prompt does.
-    osascript -e 'display dialog "Remote Display window test. This closes by itself." giving up after 3' \
+    osascript -e 'display dialog "Remote Display MC window test. This closes by itself." giving up after 3' \
         > /dev/null 2>&1 || true
     sleep 1
     open -a "$APP"
