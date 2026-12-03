@@ -115,10 +115,26 @@ export VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"   # scrap/build.rs needs libyuv f
 #    `screencapturekit` on the server binary only: host sound is the Mac's system audio,
 #    never its microphone (decision 0008; host_sound.rs). The client library keeps
 #    capturing the controller's mic. The feature's cidre crate needs full Xcode.
+#    MACOSX_DEPLOYMENT_TARGET: without it, Rust 1.81's link step and cc-rs take the SDK's
+#    version (27.2 with Xcode 27.2), and macOS refuses to start rdmcd on an older Mac although
+#    the server app asks only for 14.0. 15.0 is the lowest that links cleanly: the codec
+#    libraries (hwcodec's ffmpeg, opus, libvpx, aom, libyuv) are built for 15.0, and below it
+#    macos_camera_capture.mm's @available(macOS 14.0) check needs ___isPlatformVersionAtLeast,
+#    which Rust 1.81's link step doesn't bring in. The check below stops the release if either
+#    binary asks for another version.
+ENGINE_MACOS="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 ( cd "$ROOT/engine/rustdesk" \
+  && export MACOSX_DEPLOYMENT_TARGET="$ENGINE_MACOS" \
   && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --features flutter,hwcodec --lib \
   && strip -x target/release/liblibrustdesk.dylib \
   && cargo build --release --features hwcodec,screencapturekit --bin rustdesk )
+for b in "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" "$ROOT/engine/rustdesk/target/release/rustdesk"; do
+  minos=$(vtool -show-build "$b" | awk '$1 == "minos" { print $2; exit }')
+  if [ "$minos" != "$ENGINE_MACOS" ]; then
+    echo "ERROR: $(basename "$b") needs macOS ${minos:-?}, not $ENGINE_MACOS (MACOSX_DEPLOYMENT_TARGET)"; exit 1
+  fi
+done
+echo "engine: macOS $ENGINE_MACOS or later"
 
 # 1) Android
 if [ $SKIP_ANDROID = 0 ]; then
