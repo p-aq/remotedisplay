@@ -34,9 +34,12 @@ already appears under Input › Session, and would duplicate "Play the Mac's sou
   menu read *"… on mac"*); it is told by the `machine_id` its login lacks, which came in
   the same change, and its name counts as none unless it ends in `.local`. The name
   comes from the `peer_info` event the engine keeps (`cachedPeerData.peerInfo`),
-  whose hostname and platform additions arrive together. A controller that can't send
-  a camera or microphone (not a Mac) says *"Only a Mac can send its camera for now"*,
-  where it said *"Not available on this device yet"*.
+  whose hostname and platform additions arrive together; `machine_id` is also looked
+  for in `PeerInfo.platformAdditions`, since the engine's `sync_platform_additions`
+  handler rewrites the event's additions from those, possibly before they hold the
+  login's (review, 2026-12-04). A controller that can't send a camera or microphone
+  (not a Mac) says *"Only a Mac can send its camera for now"*, where it said *"Not
+  available on this device yet"*, also during a voice call.
   **Since 2026-11-21** they say where to fix it: *"Turn on camera sharing in Remote
   Display Server's Settings on mac-mini"*, *"Finish setting up Remote Display Camera in
   Remote Display Server's Setup on mac-mini"*, and the same for the microphone (UX audit,

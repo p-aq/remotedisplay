@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -293,6 +294,24 @@ void main() {
           'desktop-7f3k');
     });
 
+    test("a key the engine dropped from the event's additions still counts",
+        () {
+      // sync_platform_additions can rewrite them from PeerInfo's before
+      // PeerInfo has taken the login's.
+      final dropped = {
+        'hostname': 'mac-mini',
+        'platform': 'Mac OS',
+        'platform_additions': '{}'
+      };
+      expect(peerHostName(dropped), kUnnamedHost);
+      expect(peerHostName(dropped, additions: {'machine_id': '436411194'}),
+          'mac-mini');
+      expect(
+          peerHostName(login('mac.lan', machineId: false),
+              additions: {'rd_host_sound': 'ready'}),
+          kUnnamedHost);
+    });
+
     test('before the login, or with a login that says nothing usable', () {
       expect(peerHostName({}), kUnnamedHost);
       expect(peerHostName({'hostname': 3, 'platform': 'Mac OS'}), kUnnamedHost);
@@ -531,25 +550,52 @@ void main() {
       }
     });
 
-    test('says the same failure to start again on the next try', () {
-      // Issue #85: a camera that doesn't start never asks the host.
+    test('says the same failure to start again on the next try', () async {
+      // Issue #85: a camera or microphone that doesn't start never asks the
+      // host. A stand-in for the engine, which reports only changes: off
+      // clears the reason, on fails to start.
       final n = ForwardNotices();
-      final failed = state(cameraReason: 'camera-failed');
-      n.switchingOn('camera');
-      expect(feed(n, failed), {'camera': "The camera didn't start"});
-      // The next tap: the toolbar clears the reason first, so the same
-      // failure is a change the engine reports.
-      expect(clearsReasonFirst(ForwardState.parse(failed, 'camera')), isTrue);
-      n.switchingOn('camera');
-      expect(feed(n, state()), isEmpty);
-      expect(feed(n, failed), {'camera': "The camera didn't start"});
-      // The microphone, the same way.
-      final micFailed = state(micReason: 'microphone-failed');
-      n.switchingOn('microphone');
-      expect(feed(n, micFailed), {'microphone': "The microphone didn't start"});
-      n.switchingOn('microphone');
-      expect(feed(n, state()), isEmpty);
-      expect(feed(n, micFailed), {'microphone': "The microphone didn't start"});
+      var engine = state();
+      final heard = <Map<String, String>>[];
+      Future<void> Function(bool) device(String kind) => (on) async {
+            final next = on
+                ? (kind == 'camera'
+                    ? state(cameraReason: 'camera-failed')
+                    : state(micReason: 'microphone-failed'))
+                : state();
+            if (next != engine) heard.add(feed(n, engine = next));
+          };
+      for (final kind in const ['camera', 'microphone']) {
+        final line = kind == 'camera'
+            ? "The camera didn't start"
+            : "The microphone didn't start";
+        for (var i = 0; i < 2; i++) {
+          heard.clear();
+          await startTry(
+              n, kind, ForwardState.parse(engine, kind), device(kind));
+          expect(heard.last, {kind: line});
+        }
+      }
+    });
+
+    test('a try sends the off first and waits for it', () async {
+      final calls = <String>[];
+      final offSent = Completer<void>();
+      final done = startTry(ForwardNotices(), 'camera',
+          const ForwardState(reason: 'camera-failed'), (on) {
+        calls.add(on ? 'on' : 'off');
+        return on ? Future.value() : offSent.future;
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, ['off']);
+      offSent.complete();
+      await done;
+      expect(calls, ['off', 'on']);
+      // Nothing to clear: the on alone.
+      calls.clear();
+      await startTry(ForwardNotices(), 'camera', const ForwardState(),
+          (on) async => calls.add(on ? 'on' : 'off'));
+      expect(calls, ['on']);
     });
 
     test('without a new try, the same line is not said twice', () {

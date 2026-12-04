@@ -97,11 +97,17 @@ const _macPlatform = 'Mac OS';
 /// ("mac-mini.local"). Its login has no `machine_id`, which came with the
 /// change to the Mac's own name, so such a name counts as no name unless it
 /// ends in ".local" (issue #87).
-String peerHostName(Map<String, dynamic> peerInfo) {
+///
+/// [additions] are `PeerInfo.platformAdditions`, also asked for the key: the
+/// engine's `sync_platform_additions` handler rewrites the event's additions
+/// from them, and can do so before `PeerInfo` has taken the login's.
+String peerHostName(Map<String, dynamic> peerInfo,
+    {Map<String, dynamic> additions = const {}}) {
   final hostname = peerInfo['hostname'];
   final name = hostname is String ? hostname.trim() : '';
   final kernelHostname = peerInfo['platform'] == _macPlatform &&
-      loginAdditions(peerInfo)['machine_id'] == null;
+      loginAdditions(peerInfo)['machine_id'] == null &&
+      additions['machine_id'] == null;
   return hostName(
       kernelHostname && !name.toLowerCase().endsWith('.local') ? null : name);
 }
@@ -348,6 +354,17 @@ String? forwardNotice(ForwardState before, ForwardState after, String kind,
 /// the try's result is then a change too.
 bool clearsReasonFirst(ForwardState state) =>
     !state.on && !state.asking && state.reason.isNotEmpty;
+
+/// Turns a forward of [kind], now in [state], on as a new try for [notices]
+/// (issue #85): [send] is the engine's `sessionSetDeviceForward`, on or off.
+/// A stopped forward's reason is cleared first ([clearsReasonFirst]), and the
+/// on waits for the off, so both reach the session's one queue in order.
+Future<void> startTry(ForwardNotices notices, String kind, ForwardState state,
+    Future<void> Function(bool on) send) async {
+  notices.switchingOn(kind);
+  if (clearsReasonFirst(state)) await send(false);
+  await send(true);
+}
 
 /// What the status line says once the session is back from a connection that
 /// dropped while [kinds] were on (issue #70): the engine ends every forward with

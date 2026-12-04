@@ -199,7 +199,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
   /// What the toolbar calls the host, the same everywhere: in the chip, the
   /// menus, the badge and the status line (decision 0012, issue #87).
-  String get _host => peerHostName(_ffi.ffiModel.cachedPeerData.peerInfo);
+  String get _host => peerHostName(_ffi.ffiModel.cachedPeerData.peerInfo,
+      additions: _ffi.ffiModel.pi.platformAdditions);
 
   final _pillKey = GlobalKey();
   Rect? _lastPill;
@@ -1028,7 +1029,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
           onTap: () => _setMicrophone(false, '')));
     } else if (micHostWhy != null) {
       items.add(_deviceRow(false, 'Microphone', note: micHostWhy));
-    } else if (inCall) {
+    } else if (inCall && micPermission != 'unsupported') {
+      // A controller that can't send its microphone says so instead: ending
+      // the call wouldn't help.
       items.add(_deviceRow(false, 'Microphone',
           note: 'End the voice call to send your microphone'));
     } else if (micPermissionWhy != null) {
@@ -1166,29 +1169,28 @@ class _SessionToolbarState extends State<SessionToolbar> {
     }
     if (on) {
       bind.mainSetLocalOption(key: _optCamera, value: device);
-      await _newTry('camera');
+      await _turnOn('camera', device);
     } else {
       // For the status line: this off is the user's, not the connection's.
       _notices.switchingOff('camera');
+      await bind.sessionSetDeviceForward(
+          sessionId: sessionId, kind: 'camera', on: false, device: device);
     }
-    await bind.sessionSetDeviceForward(
-        sessionId: sessionId, kind: 'camera', on: on, device: device);
   }
 
-  /// Before turning [kind] on: a new try for the status line, and a stopped
-  /// forward's reason cleared, so that the same failure to start as last time
-  /// is still a change the engine reports (issue #85, [clearsReasonFirst]).
-  /// Awaited, so the engine has the off before the on: both go down the
-  /// session's one queue.
-  Future<void> _newTry(String kind) async {
-    _notices.switchingOn(kind);
+  /// Turns [kind] on as [device] for the host, as a new try: the same failure
+  /// to start as last time is still said ([startTry], issue #85).
+  Future<void> _turnOn(String kind, String device) {
     final ffi = _ffi;
-    if (!clearsReasonFirst(
-        ForwardState.parse(ffi.ffiModel.deviceForward.value, kind))) {
-      return;
-    }
-    await bind.sessionSetDeviceForward(
-        sessionId: ffi.sessionId, kind: kind, on: false, device: '');
+    return startTry(
+        _notices,
+        kind,
+        ForwardState.parse(ffi.ffiModel.deviceForward.value, kind),
+        (on) => bind.sessionSetDeviceForward(
+            sessionId: ffi.sessionId,
+            kind: kind,
+            on: on,
+            device: on ? device : ''));
   }
 
   /// System Settings › Privacy & Security › Camera.
@@ -1211,12 +1213,12 @@ class _SessionToolbarState extends State<SessionToolbar> {
         return;
       }
       bind.mainSetLocalOption(key: _optMicrophone, value: device);
-      await _newTry('microphone');
+      await _turnOn('microphone', device);
     } else {
       _notices.switchingOff('microphone');
+      await bind.sessionSetDeviceForward(
+          sessionId: sessionId, kind: 'microphone', on: false, device: device);
     }
-    await bind.sessionSetDeviceForward(
-        sessionId: sessionId, kind: 'microphone', on: on, device: device);
   }
 
   /// System Settings › Privacy & Security › Microphone.
