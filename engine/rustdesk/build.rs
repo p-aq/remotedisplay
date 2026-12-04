@@ -37,6 +37,7 @@ fn build_mac() {
         cc::Build::new().flag("-std=c++17").file(camera).compile(lib);
         println!("cargo:rerun-if-changed={}", camera);
     }
+    link_compiler_rt_osx();
     for framework in [
         "AVFoundation",
         "CoreAudio",
@@ -48,6 +49,27 @@ fn build_mac() {
         "VideoToolbox",
     ] {
         println!("cargo:rustc-link-lib=framework={}", framework);
+    }
+}
+
+// remotedisplay: an `@available` check for a macOS newer than MACOSX_DEPLOYMENT_TARGET calls
+// compiler-rt's __isPlatformVersionAtLeast. clang's driver links libclang_rt.osx.a for it;
+// rustc links with -nodefaultlibs, so ask the C compiler where it is (decision 0039).
+#[cfg(target_os = "macos")]
+fn link_compiler_rt_osx() {
+    let compiler = cc::Build::new().get_compiler();
+    let found = std::process::Command::new(compiler.path())
+        .arg("-print-file-name=libclang_rt.osx.a")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|path| std::path::PathBuf::from(path.trim()))
+        .filter(|path| path.is_absolute() && path.exists());
+    match found {
+        Some(path) => println!("cargo:rustc-link-arg={}", path.display()),
+        None => println!(
+            "cargo:warning=libclang_rt.osx.a not found: @available checks for a macOS newer than MACOSX_DEPLOYMENT_TARGET won't link"
+        ),
     }
 }
 
