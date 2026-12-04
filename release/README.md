@@ -50,15 +50,20 @@ binaries in git (`release/out/` is in .gitignore).
    reason); `softwareupdate --install-rosetta --agree-to-license` brings it back (on macOS 27.0 it ran
    without sudo). Without Rosetta, `--skip-client --skip-ios --skip-android` still builds and notarizes
    the server DMG. Xcode 27 notes (2026-10-06): deployment targets must be ≥ 12.0 (macOS) / 15.0 (iOS),
-   set in the two Podfiles and Runner projects; the client dylib is linked unstripped and stripped with
+   set in the two Podfiles and Runner projects (the macOS ones are 15.0 since 2026-12-04, below); the client dylib is linked unstripped and stripped with
    Xcode's `strip -x` (rustc's strip mis-aligns the LINKEDIT string pool and Xcode 27's `ld` refuses it).
    The engine is built with `MACOSX_DEPLOYMENT_TARGET=15.0` (2026-12-02): unset, Rust 1.81 and cc-rs
    take the SDK's version, and the 1.0.16-paq.1 candidate's `rdmcd` asked for macOS 27.2, so it
    wouldn't start on an older host. 15.0 is the lowest that links: the codec libraries are built
    for it, and lower targets leave an `@available` check needing `___isPlatformVersionAtLeast`.
-   So both apps need macOS 15 in practice, whatever their bundles say. `release-mac.sh` stops if
-   `vtool -show-build` reports another minimum for either engine binary. For a hand-built
-   engine, export the same variable first.
+   So both apps declare macOS 15.0 too (decision 0038): `LSMinimumSystemVersion` in
+   `server-mac/Info.plist` and `platforms` in `server-mac/Package.swift` for the server, and
+   `MACOSX_DEPLOYMENT_TARGET` in `client/macos/Runner.xcodeproj` and `client/macos/Podfile`
+   for the controller. Remote Display Camera (14.0) and Remote Display Microphone (12.0) keep
+   their own: they don't load the engine, and only the server app installs them.
+   `release-mac.sh` stops if `vtool -show-build` reports another minimum for either engine
+   binary, or if either app's `LSMinimumSystemVersion` or main executable says otherwise.
+   For a hand-built engine, export the same variable first.
    The Mac's `gh` must be authenticated as an account that can publish to the release repo
    (`RD_RELEASE_REPO`, by default `p-aq/remotedisplay`); then it uploads directly — step 4 (fetch
    from Windows) is only an alternative if it can't. All three scripts publish to the same repo,
