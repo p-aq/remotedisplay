@@ -249,8 +249,73 @@ void main() {
           'Allow camera access in System Settings');
       expect(permissionReason('restricted', 'camera'),
           'Camera access is restricted on this device');
+      // A controller that isn't a Mac says what is missing (issue #87).
       expect(permissionReason('unsupported', 'camera'),
+          'Only a Mac can send its camera for now');
+      expect(permissionReason('unsupported', 'microphone'),
+          'Only a Mac can send its microphone for now');
+      expect(permissionReason('something-new', 'camera'),
           'Not available on this device yet');
+    });
+  });
+
+  group('the host, named the same everywhere', () {
+    // The engine's peer_info event (FfiModel.cachedPeerData.peerInfo).
+    Map<String, dynamic> login(String hostname,
+            {String platform = 'Mac OS', bool machineId = true}) =>
+        {
+          'hostname': hostname,
+          'platform': platform,
+          'platform_additions':
+              jsonEncode({if (machineId) 'machine_id': '436411194'}),
+        };
+
+    test("a host from 1.0.13 on, by the name it reports", () {
+      expect(peerHostName(login('mac-mini')), 'mac-mini');
+      expect(peerHostName(login('mac-mini.local')), 'mac-mini');
+      expect(peerHostName(login('localhost')), kUnnamedHost);
+      expect(peerHostName(login('')), kUnnamedHost);
+    });
+
+    test("an older Mac host, only by the Mac's own name", () {
+      // The kernel hostname, from the router's reverse DNS of the lease.
+      expect(peerHostName(login('mac.lan', machineId: false)), kUnnamedHost);
+      expect(peerHostName(login('mac', machineId: false)), kUnnamedHost);
+      // Made from the Mac's own name when the router gives none.
+      expect(peerHostName(login('samuels-mac-studio.local', machineId: false)),
+          'samuels-mac-studio');
+      expect(peerHostName(login('Mac-Studio.LOCAL', machineId: false)),
+          'Mac-Studio');
+      // A host that isn't a Mac keeps its name without the key.
+      expect(
+          peerHostName(
+              login('desktop-7f3k.lan', platform: 'Windows', machineId: false)),
+          'desktop-7f3k');
+    });
+
+    test('before the login, or with a login that says nothing usable', () {
+      expect(peerHostName({}), kUnnamedHost);
+      expect(peerHostName({'hostname': 3, 'platform': 'Mac OS'}), kUnnamedHost);
+      // Platform additions that don't parse count as none.
+      expect(
+          peerHostName({
+            'hostname': 'mac.lan',
+            'platform': 'Mac OS',
+            'platform_additions': '{'
+          }),
+          kUnnamedHost);
+    });
+
+    test("the pill's chip: the name, else the session's address or ID", () {
+      expect(chipLabel('mac-mini', '192.168.1.20'), 'mac-mini');
+      expect(chipLabel(kUnnamedHost, '192.168.1.20'), '192.168.1.20');
+      expect(chipLabel(peerHostName({}), '436411194'), '436411194');
+    });
+
+    test("the sound switch: whose sound plays here", () {
+      expect(soundLabel('mac-mini'), "Play mac-mini's sound here");
+      expect(soundLabel(kUnnamedHost),
+          "Play the sound of the computer you're controlling here");
     });
   });
 
@@ -340,6 +405,7 @@ void main() {
             String cameraReason = '',
             String cameraHost = '',
             String mic = 'off',
+            String micReason = '',
             String micHost = ''}) =>
         jsonEncode({
           'camera': {
@@ -351,7 +417,7 @@ void main() {
           'microphone': {
             'forward': mic,
             'device': mic == 'off' ? '' : 'USB Mic',
-            'reason': '',
+            'reason': micReason,
             'host': micHost
           },
         });
@@ -463,6 +529,52 @@ void main() {
         expect(feed(n, state(cameraReason: 'busy', cameraHost: 'ready')),
             {'camera': busy});
       }
+    });
+
+    test('says the same failure to start again on the next try', () {
+      // Issue #85: a camera that doesn't start never asks the host.
+      final n = ForwardNotices();
+      final failed = state(cameraReason: 'camera-failed');
+      n.switchingOn('camera');
+      expect(feed(n, failed), {'camera': "The camera didn't start"});
+      // The next tap: the toolbar clears the reason first, so the same
+      // failure is a change the engine reports.
+      expect(clearsReasonFirst(ForwardState.parse(failed, 'camera')), isTrue);
+      n.switchingOn('camera');
+      expect(feed(n, state()), isEmpty);
+      expect(feed(n, failed), {'camera': "The camera didn't start"});
+      // The microphone, the same way.
+      final micFailed = state(micReason: 'microphone-failed');
+      n.switchingOn('microphone');
+      expect(feed(n, micFailed), {'microphone': "The microphone didn't start"});
+      n.switchingOn('microphone');
+      expect(feed(n, state()), isEmpty);
+      expect(feed(n, micFailed), {'microphone': "The microphone didn't start"});
+    });
+
+    test('without a new try, the same line is not said twice', () {
+      final n = ForwardNotices();
+      final failed = state(cameraReason: 'camera-failed');
+      expect(feed(n, failed), {'camera': "The camera didn't start"});
+      // The reason cleared and set again, with no tap from here.
+      expect(feed(n, state()), isEmpty);
+      expect(feed(n, failed), isEmpty);
+    });
+
+    test('clears only a stopped forward\'s reason before a try', () {
+      expect(clearsReasonFirst(const ForwardState(reason: 'camera-failed')),
+          isTrue);
+      expect(clearsReasonFirst(const ForwardState(reason: 'busy')), isTrue);
+      // Nothing to clear, or another camera while on or starting: the try is
+      // a change anyway.
+      expect(clearsReasonFirst(const ForwardState()), isFalse);
+      expect(
+          clearsReasonFirst(const ForwardState(forward: 'on', device: 'cam-1')),
+          isFalse);
+      expect(
+          clearsReasonFirst(
+              const ForwardState(forward: 'asking', device: 'cam-1')),
+          isFalse);
     });
 
     test('gives the echo hint once a session', () {

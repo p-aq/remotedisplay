@@ -66,11 +66,14 @@ String _capitalNoun(String kind) => kind == 'camera' ? 'Camera' : 'Microphone';
 String _device(String kind) =>
     kind == 'camera' ? 'Remote Display Camera' : 'Remote Display Microphone';
 
+/// What the controller calls a host without a usable name ([hostName]).
+const kUnnamedHost = "the computer you're controlling";
+
 /// What the menu calls the host: the first label of the hostname it reports
-/// ("mac-mini.local" → "mac-mini"), or "the computer you're controlling" when
-/// it reports none, or a name that would point at no machine in particular:
-/// "localhost" (the engine's fallback) or an address. "This Mac", read on the
-/// controller, sounded like the controller itself (decision 0012).
+/// ("mac-mini.local" → "mac-mini"), or [kUnnamedHost] when it reports none, or
+/// a name that would point at no machine in particular: "localhost" (the
+/// engine's fallback) or an address. "This Mac", read on the controller,
+/// sounded like the controller itself (decision 0012).
 String hostName(String? hostname) {
   final name = (hostname ?? '').trim();
   final label = name.split('.').first.trim();
@@ -78,8 +81,43 @@ String hostName(String? hostname) {
       label.toLowerCase() == 'localhost' ||
       RegExp(r'^[0-9]+$').hasMatch(label) ||
       name.contains(':');
-  return unusable ? "the computer you're controlling" : label;
+  return unusable ? kUnnamedHost : label;
 }
+
+/// The engine's name for a Mac host's platform (`kPeerPlatformMacOS`).
+const _macPlatform = 'Mac OS';
+
+/// [hostName] for the host of the engine's latest `peer_info` event
+/// (`FfiModel.cachedPeerData.peerInfo`, for the reason [loginAdditions] gives:
+/// `PeerInfo` takes the event's hostname before its platform additions).
+///
+/// A Mac host older than 1.0.13 reports the kernel hostname, which macOS takes
+/// from the router's reverse DNS of the Mac's address ("mac.lan", a name that
+/// changes with the lease) and only otherwise from the Mac's own name
+/// ("mac-mini.local"). Its login has no `machine_id`, which came with the
+/// change to the Mac's own name, so such a name counts as no name unless it
+/// ends in ".local" (issue #87).
+String peerHostName(Map<String, dynamic> peerInfo) {
+  final hostname = peerInfo['hostname'];
+  final name = hostname is String ? hostname.trim() : '';
+  final kernelHostname = peerInfo['platform'] == _macPlatform &&
+      loginAdditions(peerInfo)['machine_id'] == null;
+  return hostName(
+      kernelHostname && !name.toLowerCase().endsWith('.local') ? null : name);
+}
+
+/// What the pill's chip says: [host] ([hostName]), or, while the host has no
+/// name, the address or ID the session was opened with ([peerId]), shorter
+/// than [kUnnamedHost] and still the connection's (issue #87).
+String chipLabel(String host, String peerId) =>
+    host == kUnnamedHost ? peerId : host;
+
+/// The label of Devices' sound switch, which plays [host]'s sound
+/// ([hostName]) here. "The Mac's sound", read on a Mac controller, could be
+/// the controller's own (issue #87).
+String soundLabel(String host) => host == kUnnamedHost
+    ? 'Play the sound of $host here'
+    : "Play $host's sound here";
 
 /// [host] at the start of a sentence. The host's engine sends its name in
 /// lower case ("mac-mini"), so the first letter is capitalized here.
@@ -155,6 +193,8 @@ String? permissionReason(String permission, String kind) {
       return 'Allow ${_noun(kind)} access in System Settings';
     case 'restricted':
       return '${_capitalNoun(kind)} access is restricted on this device';
+    case 'unsupported': // a controller that isn't a Mac (issue #87)
+      return 'Only a Mac can send its ${_noun(kind)} for now';
     default:
       return 'Not available on this device yet';
   }
@@ -300,6 +340,15 @@ String? forwardNotice(ForwardState before, ForwardState after, String kind,
   return null;
 }
 
+/// Whether turning a forward in [state] on needs its last reason cleared first
+/// (issue #85). The engine reports only changes, and a camera or microphone
+/// that doesn't start here never asks the host, so a second identical failure
+/// would leave the state as it was and the status line silent. Switching a
+/// stopped forward off only clears its reason, a change the engine reports;
+/// the try's result is then a change too.
+bool clearsReasonFirst(ForwardState state) =>
+    !state.on && !state.asking && state.reason.isNotEmpty;
+
 /// What the status line says once the session is back from a connection that
 /// dropped while [kinds] were on (issue #70): the engine ends every forward with
 /// its connection and reports them off without a reason, so the menu alone
@@ -345,7 +394,7 @@ class ForwardNotices {
 
   /// The line last said per kind. A new try clears it, so a refusal that
   /// follows the host's status saying the same thing isn't said twice, but the
-  /// same refusal on the next try is.
+  /// same refusal on the next try is, and so is the same failure to start.
   final _said = <String, String>{};
 
   /// Kinds switched off from this toolbar, until the engine reports them off.
@@ -362,6 +411,12 @@ class ForwardNotices {
   /// The user switched [kind] off from this toolbar: its going off isn't the
   /// connection's doing.
   void switchingOff(String kind) => _switchingOff.add(kind);
+
+  /// The user turned [kind] on from this toolbar: a new try, whose result is
+  /// said even when it's the last try's. A camera or microphone that doesn't
+  /// start here never goes through asking, which tells the other tries
+  /// (issue #85).
+  void switchingOn(String kind) => _said.remove(kind);
 
   /// The engine's new state [json], heard during connection [epoch]. [soundOn]
   /// is whether the host's sound plays here, for the echo hint.
