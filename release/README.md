@@ -50,20 +50,37 @@ binaries in git (`release/out/` is in .gitignore).
    reason); `softwareupdate --install-rosetta --agree-to-license` brings it back (on macOS 27.0 it ran
    without sudo). Without Rosetta, `--skip-client --skip-ios --skip-android` still builds and notarizes
    the server DMG. Xcode 27 notes (2026-10-06): deployment targets must be ≥ 12.0 (macOS) / 15.0 (iOS),
-   set in the two Podfiles and Runner projects (the macOS ones are 15.0 since 2026-12-04, below); the client dylib is linked unstripped and stripped with
+   set in the two Podfiles and Runner projects (the macOS ones are 12.0, below); the client dylib is linked unstripped and stripped with
    Xcode's `strip -x` (rustc's strip mis-aligns the LINKEDIT string pool and Xcode 27's `ld` refuses it).
-   The engine is built with `MACOSX_DEPLOYMENT_TARGET=15.0` (2026-12-02): unset, Rust 1.81 and cc-rs
-   take the SDK's version, and the 1.0.16-paq.1 candidate's `rdmcd` asked for macOS 27.2, so it
-   wouldn't start on an older host. 15.0 is the lowest that links: the codec libraries are built
-   for it, and lower targets leave an `@available` check needing `___isPlatformVersionAtLeast`.
-   So both apps declare macOS 15.0 too (decision 0038): `LSMinimumSystemVersion` in
-   `server-mac/Info.plist` and `platforms` in `server-mac/Package.swift` for the server, and
-   `MACOSX_DEPLOYMENT_TARGET` in `client/macos/Runner.xcodeproj` and `client/macos/Podfile`
-   for the controller. Remote Display Camera (14.0) and Remote Display Microphone (12.0) keep
-   their own: they don't load the engine, and only the server app installs them.
-   `release-mac.sh` stops if `vtool -show-build` reports another minimum for either engine
-   binary, or if either app's `LSMinimumSystemVersion` or main executable says otherwise.
-   For a hand-built engine, export the same variable first.
+   Each engine binary is built for the macOS its app declares (decision 0039): the client
+   library with `MACOSX_DEPLOYMENT_TARGET=12.0`, `rdmcd` with 14.0. Unset, Rust 1.81 and cc-rs
+   take the SDK's version: the 1.0.16-paq.1 candidate's `rdmcd` asked for macOS 27.2, and
+   1.0.16-paq.1 itself shipped at 15.0 for both apps (decision 0038). Below 15.0 the engine needs:
+   - **Codec libraries built for 12.0.** `engine/rustdesk/res/vcpkg-triplets/arm64-osx.cmake`
+     sets it. Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
+     tool 2026-07-27), from `engine/rustdesk`:
+     `$VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root=$VCPKG_ROOT/installed`.
+     Then `cargo clean -p scrap` there: nothing tells cargo the libraries changed, so it would
+     keep scrap's bindings to the old headers and might not link the engine again.
+   - **compiler-rt**, which `engine/rustdesk/build.rs` links for `@available` checks; Rust
+     1.81's link step leaves it out.
+   The apps declare it in `server-mac/Info.plist` (`LSMinimumSystemVersion`) and
+   `server-mac/Package.swift` (`platforms`) for the server, 14.0, and in
+   `client/macos/Runner.xcodeproj` and `client/macos/Podfile` (`MACOSX_DEPLOYMENT_TARGET`)
+   for the controller, 12.0. Remote Display Camera says 14.0 and Remote Display Microphone 12.0.
+   Before anything is signed, `release-mac.sh` stops if the codec libraries need a newer macOS
+   than 12.0, if either engine binary's minimum (`vtool -show-build`) isn't its app's, or if
+   either has a strong import newer than that: macOS won't start a binary missing one.
+   `release/check-macos-imports.sh` asks clang about every strong import that a header in the
+   SDK's `usr/include`, or in a framework the binary links, declares. It names what it can't
+   check: imports no header declares (the Objective-C runtime's, `_Unwind_*`, private ones
+   like `CGSCurrentCursorSeed`), and libraries the binary needs that none of the checked
+   imports come from (`Cocoa`, `QuartzCore`, …). A newer one of those would stop the binary
+   too, so look at the lists when they change. Before notarizing an app, it stops if the
+   app's `LSMinimumSystemVersion` or main executable says another version, or any other
+   Mach-O in it a newer one, and it checks the imports of the `rdmcd` the server bundles
+   (`ENGINE_BIN` can be another binary). For a hand-built engine, export the same variable
+   first: 12.0 for the library, 14.0 for `rdmcd`.
    The Mac's `gh` must be authenticated as an account that can publish to the release repo
    (`RD_RELEASE_REPO`, by default `p-aq/remotedisplay`); then it uploads directly — step 4 (fetch
    from Windows) is only an alternative if it can't. All three scripts publish to the same repo,

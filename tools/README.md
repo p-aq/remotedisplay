@@ -74,7 +74,7 @@ folder, `/usr/local`, `/opt/homebrew` or shell profiles, so deleting the folder 
 | Piece | Version | Why this one |
 |---|---|---|
 | Rust (rustup, `--no-modify-path`, `RUSTUP_HOME`/`CARGO_HOME` inside `$TOOLCHAINS`) | 1.81.0 + rustfmt | Upstream's `MAC_RUST_VERSION` in `.github/workflows/flutter-build.yml` |
-| vcpkg, **full** clone, `bootstrap-vcpkg.sh -disableMetrics` | commit `120deac` | The manifest's baseline. A shallow clone can't resolve the manifest's version overrides |
+| vcpkg, **full** clone, `bootstrap-vcpkg.sh -disableMetrics` | commit `9e593bb` (vcpkg tool 2026-07-27); `120deac` before the 1.5.1 engine | The manifest's baseline. A shallow clone can't resolve the manifest's version overrides. The overlay triplet `res/vcpkg-triplets/arm64-osx.cmake` builds the libraries for macOS 12.0 (decision 0039) |
 | NASM, built from the source release | 2.16.03 | aom's port requires it even on arm64. Upstream CI warns against NASM 3.x (Homebrew's), and nasm.us's macOS binary is Intel-only, so build it: `./configure && make nasm ndisasm` |
 | pkgconf as `pkg-config`, built from source (`--disable-shared`) | 3.0.10 | `vcpkg_fixup_pkgconfig` needs it after aom builds |
 | libclang for bindgen | the Command Line Tools' (Apple clang 17) | Works; no `llvm@17` needed (deprecated in Homebrew). The engine's codecs compile, so the aom/vpx structs come out right |

@@ -43,7 +43,7 @@ Goals for v1:
 - Opt-in on both ends: the host owner allows forwarding once; the controller turns camera and mic on per session.
 - No new ports or servers: media travels inside the existing encrypted Remote Display session.
 - Backward compatible: older clients and hosts keep working; the new controls appear only when both sides support them.
-- Platforms: macOS controllers; macOS 14+ hosts on Apple silicon, which is what Remote Display supports today. Remote Display MC's first release, 1.0.16-paq.1, needs macOS 15 on both ([decision 0038](../architecture/decisions/0038-macos-15-minimum.md)).
+- Platforms: macOS controllers; macOS 14+ hosts on Apple silicon, which is what Remote Display supports today. Remote Display MC's first release, 1.0.16-paq.1, needs macOS 15 on both ([decision 0038](../architecture/decisions/0038-macos-15-minimum.md)). The releases after it need macOS 14 on hosts and macOS 12 on controllers again ([decision 0039](../architecture/decisions/0039-engine-below-macos-15.md)).
 
 Non-goals for v1:
 
