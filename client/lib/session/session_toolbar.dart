@@ -136,7 +136,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     _notices = ForwardNotices(model.deviceForward.value);
     _workers.addAll([
       ever<String>(model.deviceForward, (forwards) {
-        final host = hostName(model.pi.hostname);
+        final host = _host;
         _say(_notices.forwards(forwards,
             epoch: model.peerInfoEpoch,
             hostIsMac: model.pi.platform == kPeerPlatformMacOS,
@@ -151,7 +151,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
             control: controlReason(
                 loginAdditions(
                     model.cachedPeerData.peerInfo)['rd_host_control'],
-                host: hostName(model.pi.hostname))));
+                host: _host)));
       }),
       // The engine's boxes: its waiting box, when the host can't share its
       // screen. After the engine's show, which counts the box before it puts
@@ -196,6 +196,11 @@ class _SessionToolbarState extends State<SessionToolbar> {
   static const _micSent = Color(0xFFFF9F0A);
 
   FFI get _ffi => widget.getFfi();
+
+  /// What the toolbar calls the host, the same everywhere: in the chip, the
+  /// menus, the badge and the status line (decision 0012, issue #87).
+  String get _host => peerHostName(_ffi.ffiModel.cachedPeerData.peerInfo,
+      additions: _ffi.ffiModel.pi.platformAdditions);
 
   final _pillKey = GlobalKey();
   Rect? _lastPill;
@@ -338,18 +343,33 @@ class _SessionToolbarState extends State<SessionToolbar> {
         ],
       );
 
-  Widget _peerChip() => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Text(
-          widget.peerId,
-          style: const TextStyle(
-            color: _fgDim,
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.2,
+  /// The host's name, as the menus and the status line say it, or the address
+  /// or ID the session was opened with while the host has no name
+  /// ([chipLabel]); that address or ID in a tooltip when the name shows. The
+  /// engine notifies when the host's login arrives, on each connection.
+  Widget _peerChip() => ListenableBuilder(
+      listenable: _ffi.ffiModel,
+      builder: (context, _) {
+        final label = chipLabel(_host, widget.peerId);
+        final chip = Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: _fgDim,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 0.2,
+            ),
           ),
-        ),
-      );
+        );
+        return label == widget.peerId
+            ? chip
+            : Tooltip(
+                message: widget.peerId,
+                waitDuration: const Duration(milliseconds: 400),
+                child: chip);
+      });
 
   Widget _divider() => Container(
         width: 1,
@@ -578,7 +598,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
   bool _isViewOnly(TToggleMenu t) => _label(t) == translate('View Mode');
 
-  /// The engine's Mute toggle: Devices has it as "Play the Mac's sound here".
+  /// The engine's Mute toggle: Devices has it as its sound switch ([soundLabel]).
   bool _isMute(TToggleMenu t) => _label(t) == translate('Mute');
 
   /// **Input** menu: touch/cursor mode, keyboard and key help bar (mobile),
@@ -847,8 +867,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
         final forwards = _ffi.ffiModel.deviceForward.value;
         final camera = ForwardState.parse(forwards, 'camera');
         final mic = ForwardState.parse(forwards, 'microphone');
-        final tooltip = sendingTooltip(camera, mic,
-            host: hostName(_ffi.ffiModel.pi.hostname));
+        final tooltip = sendingTooltip(camera, mic, host: _host);
         if (tooltip == null) return const SizedBox.shrink();
         final cameraOn = camera.on || camera.asking;
         final micOn = mic.on || mic.asking;
@@ -918,7 +937,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final pi = ffi.ffiModel.pi;
     final hostIsMac = pi.platform == kPeerPlatformMacOS;
     // The host by name, so "this Mac" isn't read as the controller.
-    final host = hostName(pi.hostname);
+    final host = _host;
     final forwards = ffi.ffiModel.deviceForward.value;
     final camera = ForwardState.parse(forwards, 'camera');
     final mic = ForwardState.parse(forwards, 'microphone');
@@ -1010,7 +1029,9 @@ class _SessionToolbarState extends State<SessionToolbar> {
           onTap: () => _setMicrophone(false, '')));
     } else if (micHostWhy != null) {
       items.add(_deviceRow(false, 'Microphone', note: micHostWhy));
-    } else if (inCall) {
+    } else if (inCall && micPermission != 'unsupported') {
+      // A controller that can't send its microphone says so instead: ending
+      // the call wouldn't help.
       items.add(_deviceRow(false, 'Microphone',
           note: 'End the voice call to send your microphone'));
     } else if (micPermissionWhy != null) {
@@ -1041,11 +1062,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
 
     items.add(_sep());
     items.add(_header('SOUND'));
-    items.add(_deviceRow(
-        soundWhy == null && !muted,
-        hostIsMac
-            ? "Play the Mac's sound here"
-            : "Play the computer's sound here",
+    items.add(_deviceRow(soundWhy == null && !muted, soundLabel(host),
         note: soundWhy,
         onTap: soundWhy == null
             ? () {
@@ -1121,7 +1138,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final model = ffi.ffiModel;
     final why = screenReason(
         loginAdditions(model.cachedPeerData.peerInfo)['rd_host_screen'],
-        host: hostName(model.pi.hostname));
+        host: _host);
     if (why == null) return;
     clearWaitingForImage(dialogs, ffi.sessionId);
     final tag = '${ffi.sessionId}-rd-host-screen';
@@ -1152,12 +1169,28 @@ class _SessionToolbarState extends State<SessionToolbar> {
     }
     if (on) {
       bind.mainSetLocalOption(key: _optCamera, value: device);
+      await _turnOn('camera', device);
     } else {
       // For the status line: this off is the user's, not the connection's.
       _notices.switchingOff('camera');
+      await bind.sessionSetDeviceForward(
+          sessionId: sessionId, kind: 'camera', on: false, device: device);
     }
-    await bind.sessionSetDeviceForward(
-        sessionId: sessionId, kind: 'camera', on: on, device: device);
+  }
+
+  /// Turns [kind] on as [device] for the host, as a new try: the same failure
+  /// to start as last time is still said ([startTry], issue #85).
+  Future<void> _turnOn(String kind, String device) {
+    final ffi = _ffi;
+    return startTry(
+        _notices,
+        kind,
+        ForwardState.parse(ffi.ffiModel.deviceForward.value, kind),
+        (on) => bind.sessionSetDeviceForward(
+            sessionId: ffi.sessionId,
+            kind: kind,
+            on: on,
+            device: on ? device : ''));
   }
 
   /// System Settings › Privacy & Security › Camera.
@@ -1180,11 +1213,12 @@ class _SessionToolbarState extends State<SessionToolbar> {
         return;
       }
       bind.mainSetLocalOption(key: _optMicrophone, value: device);
+      await _turnOn('microphone', device);
     } else {
       _notices.switchingOff('microphone');
+      await bind.sessionSetDeviceForward(
+          sessionId: sessionId, kind: 'microphone', on: false, device: device);
     }
-    await bind.sessionSetDeviceForward(
-        sessionId: sessionId, kind: 'microphone', on: on, device: device);
   }
 
   /// System Settings › Privacy & Security › Microphone.
