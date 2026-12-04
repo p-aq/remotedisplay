@@ -105,9 +105,12 @@ make_dmg() { # make_dmg <App.app> <output.dmg> <volname>
 #    (Xcode project) and the server bundles target/release/rustdesk. Build both here so
 #    the packages never ship a stale engine (the client dylib needs the `flutter` feature).
 export VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"   # scrap/build.rs needs libyuv from vcpkg
-#    `hwcodec` = hardware H264/H265 through the prebuilt ffmpeg the hwcodec crate ships
-#    (VideoToolbox here; the iOS and Android builds already had it). Without it everything
-#    was VP9 in software, even at 3440x1440.
+#    scrap/build.rs would link from $VCPKG_INSTALLED_ROOT if set, hwcodec and magnum-opus
+#    never do: unset, all three link the $VCPKG_ROOT/installed the codec check below reads.
+unset VCPKG_INSTALLED_ROOT
+#    `hwcodec` = hardware H264/H265 through ffmpeg, which the hwcodec crate links from
+#    $VCPKG_ROOT/installed (VideoToolbox here; the iOS and Android builds already had it).
+#    Without it everything was VP9 in software, even at 3440x1440.
 #    The client dylib is linked WITHOUT cargo's `strip = true` and stripped with Xcode's
 #    `strip -x` afterwards: rustc's own strip leaves the LINKEDIT string pool 4-byte
 #    aligned and Xcode 27's linker refuses to link the app against it ("ld: mis-aligned
@@ -201,6 +204,9 @@ if [ $SKIP_SERVER = 0 ]; then
   ( cd "$ROOT/server-mac" && make sign ENGINE_BIN="$ENGINE_BIN" TEAM_ID="$TEAM_ID" ${SIGN_ID:+SIGN_ID="$SIGN_ID"} \
       ${RD_SERVER_PROFILE:+APP_PROFILE="$RD_SERVER_PROFILE"} ${RD_CAMERA_PROFILE:+EXT_PROFILE="$RD_CAMERA_PROFILE"} )
   check_bundle_macos "$ROOT/server-mac/.build/Remote Display MC Server.app" "$SERVER_MACOS"
+  # The rdmcd it ships: ENGINE_BIN may be another binary than the one checked above.
+  bash "$ROOT/release/check-macos-imports.sh" \
+    "$ROOT/server-mac/.build/Remote Display MC Server.app/Contents/MacOS/rdmcd" "$SERVER_MACOS" || exit 1
   notarize_app "$ROOT/server-mac/.build/Remote Display MC Server.app"
   make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server"
 fi

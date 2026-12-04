@@ -66,7 +66,11 @@ fn link_compiler_rt_osx() {
         .map(|path| std::path::PathBuf::from(path.trim()))
         .filter(|path| path.is_absolute() && path.exists());
     match found {
-        Some(path) => println!("cargo:rustc-link-arg={}", path.display()),
+        Some(path) => {
+            // An Xcode update moves it (clang/<version>/...): find it again then.
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-link-arg={}", path.display());
+        }
         None => println!(
             "cargo:warning=libclang_rt.osx.a not found: @available checks for a macOS newer than MACOSX_DEPLOYMENT_TARGET won't link"
         ),

@@ -60,6 +60,8 @@ binaries in git (`release/out/` is in .gitignore).
      sets it. Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
      tool 2026-07-27), from `engine/rustdesk`:
      `$VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root=$VCPKG_ROOT/installed`.
+     Then `cargo clean -p scrap` there: nothing tells cargo the libraries changed, so it would
+     keep scrap's bindings to the old headers and might not link the engine again.
    - **compiler-rt**, which `engine/rustdesk/build.rs` links for `@available` checks; Rust
      1.81's link step leaves it out.
    The apps declare it in `server-mac/Info.plist` (`LSMinimumSystemVersion`) and
@@ -68,11 +70,17 @@ binaries in git (`release/out/` is in .gitignore).
    for the controller, 12.0. Remote Display Camera says 14.0 and Remote Display Microphone 12.0.
    Before anything is signed, `release-mac.sh` stops if the codec libraries need a newer macOS
    than 12.0, if either engine binary's minimum (`vtool -show-build`) isn't its app's, or if
-   either has a strong import newer than that (`release/check-macos-imports.sh`: macOS won't
-   start a binary missing one). Before notarizing an app, it stops if the app's
-   `LSMinimumSystemVersion` or main executable says another version, or any other Mach-O in it
-   a newer one. For a hand-built engine, export the same variable first: 12.0 for the
-   library, 14.0 for `rdmcd`.
+   either has a strong import newer than that: macOS won't start a binary missing one.
+   `release/check-macos-imports.sh` asks clang about every strong import that a header in the
+   SDK's `usr/include`, or in a framework the binary links, declares. It names what it can't
+   check: imports no header declares (the Objective-C runtime's, `_Unwind_*`, private ones
+   like `CGSCurrentCursorSeed`), and libraries the binary needs that none of the checked
+   imports come from (`Cocoa`, `QuartzCore`, …). A newer one of those would stop the binary
+   too, so look at the lists when they change. Before notarizing an app, it stops if the
+   app's `LSMinimumSystemVersion` or main executable says another version, or any other
+   Mach-O in it a newer one, and it checks the imports of the `rdmcd` the server bundles
+   (`ENGINE_BIN` can be another binary). For a hand-built engine, export the same variable
+   first: 12.0 for the library, 14.0 for `rdmcd`.
    The Mac's `gh` must be authenticated as an account that can publish to the release repo
    (`RD_RELEASE_REPO`, by default `p-aq/remotedisplay`); then it uploads directly — step 4 (fetch
    from Windows) is only an alternative if it can't. All three scripts publish to the same repo,
