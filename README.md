@@ -51,7 +51,7 @@ themselves are the Mac's business (add virtual ones with
   monitor and keep another on the iPad. Trackpad-style touch input.
 - **No accounts, no cloud, no IDs.** Direct connection over your LAN or VPN
   (Tailscale works well), with a password you set. Nothing leaves your network.
-- Clients for **Windows, macOS, Android and iOS** (Flutter); server for **macOS 14+**
+- Clients for **Windows, macOS, Android and iOS** (Flutter); server for **macOS 15+**
   on Apple silicon (menu-bar app, notarized).
 
 ## Downloads

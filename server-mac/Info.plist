@@ -33,7 +33,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>15.0</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Remote Display MC Server answers discovery from clients on your local network and accepts their direct connections.</string>
     <key>NSCameraUsageDescription</key>

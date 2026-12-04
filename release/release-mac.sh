@@ -115,10 +115,39 @@ export VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"   # scrap/build.rs needs libyuv f
 #    `screencapturekit` on the server binary only: host sound is the Mac's system audio,
 #    never its microphone (decision 0008; host_sound.rs). The client library keeps
 #    capturing the controller's mic. The feature's cidre crate needs full Xcode.
+#    MACOSX_DEPLOYMENT_TARGET: without it, Rust 1.81's link step and cc-rs take the SDK's
+#    version (27.2 with Xcode 27.2), and macOS refuses to start rdmcd on any older Mac.
+#    15.0 is the lowest that links cleanly: the codec libraries (hwcodec's ffmpeg, opus,
+#    libvpx, aom, libyuv) are built for 15.0, and below it macos_camera_capture.mm's
+#    @available(macOS 14.0) check needs ___isPlatformVersionAtLeast, which Rust 1.81's link
+#    step doesn't bring in. The check below stops the release if either binary asks for
+#    another version, and check_bundle_macos if either app declares another (decision 0038).
+ENGINE_MACOS="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 ( cd "$ROOT/engine/rustdesk" \
+  && export MACOSX_DEPLOYMENT_TARGET="$ENGINE_MACOS" \
   && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --features flutter,hwcodec --lib \
   && strip -x target/release/liblibrustdesk.dylib \
   && cargo build --release --features hwcodec,screencapturekit --bin rustdesk )
+for b in "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" "$ROOT/engine/rustdesk/target/release/rustdesk"; do
+  minos=$(vtool -show-build "$b" | awk '$1 == "minos" { print $2; exit }')
+  if [ "$minos" != "$ENGINE_MACOS" ]; then
+    echo "ERROR: $(basename "$b") needs macOS ${minos:-?}, not $ENGINE_MACOS (MACOSX_DEPLOYMENT_TARGET)"; exit 1
+  fi
+done
+echo "engine: macOS $ENGINE_MACOS or later"
+# Each app must declare the macOS its engine needs, or it installs on a Mac where the engine
+# won't start: LSMinimumSystemVersion (server-mac/Info.plist; the client's comes from its
+# Runner project) and the main executable's own minimum (Package.swift, Runner project).
+check_bundle_macos() { # check_bundle_macos <App.app>
+  local app="$1" plist exe minos
+  plist=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist" 2>/dev/null || true)
+  exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+  minos=$(vtool -show-build "$exe" | awk '$1 == "minos" { print $2; exit }')
+  if [ "$plist" != "$ENGINE_MACOS" ] || [ "$minos" != "$ENGINE_MACOS" ]; then
+    echo "ERROR: $(basename "$app") declares macOS ${plist:-?} and its executable needs ${minos:-?}; its engine needs $ENGINE_MACOS"; exit 1
+  fi
+  echo "$(basename "$app"): macOS $ENGINE_MACOS or later"
+}
 
 # 1) Android
 if [ $SKIP_ANDROID = 0 ]; then
@@ -133,6 +162,7 @@ if [ $SKIP_CLIENT = 0 ]; then
   CLIENT_APP="$ROOT/client/build/macos/Build/Products/Release/RemoteDisplayMC.app"
   STAGED="$ROOT/client/build/macos/Build/Products/Release/Remote Display MC.app"
   rm -rf "$STAGED"; cp -R "$CLIENT_APP" "$STAGED"
+  check_bundle_macos "$STAGED"
   notarize_app "$STAGED"
   make_dmg "$STAGED" "$OUT/RDMC-$VER-macos-client.dmg" "Remote Display MC"
 fi
@@ -143,6 +173,7 @@ if [ $SKIP_SERVER = 0 ]; then
   ENGINE_BIN="${ENGINE_BIN:-$ROOT/engine/rustdesk/target/release/rustdesk}"
   ( cd "$ROOT/server-mac" && make sign ENGINE_BIN="$ENGINE_BIN" TEAM_ID="$TEAM_ID" ${SIGN_ID:+SIGN_ID="$SIGN_ID"} \
       ${RD_SERVER_PROFILE:+APP_PROFILE="$RD_SERVER_PROFILE"} ${RD_CAMERA_PROFILE:+EXT_PROFILE="$RD_CAMERA_PROFILE"} )
+  check_bundle_macos "$ROOT/server-mac/.build/Remote Display MC Server.app"
   notarize_app "$ROOT/server-mac/.build/Remote Display MC Server.app"
   make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server"
 fi
