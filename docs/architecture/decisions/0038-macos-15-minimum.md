@@ -1,6 +1,7 @@
 # 0038. Remote Display MC needs macOS 15, on the host and on the controller
 
 - **Status:** Accepted, 2026-12-04 (Paolo), for the first release, 1.0.16-paq.1.
+  [0039](0039-engine-below-macos-15.md) proposes lower minimums for the releases after it.
 - **Original design:** Departs from the spec's "macOS 14+ hosts", and from the original's
   1.0.16, whose engine runs from macOS 11.
 

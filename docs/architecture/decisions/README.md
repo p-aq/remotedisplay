@@ -53,3 +53,4 @@ architecture README's change log (and its departures table, if it departs).
 | [0036](0036-remote-display-mc.md) | The fork is Remote Display MC, with identifiers of its own | Accepted | Outside the spec; departs from the original's name and identifiers |
 | [0037](0037-source-offer-for-remote-users.md) | Remote users get the source offer from this fork's controller, the README and NOTICE | Accepted; §13 for other controllers open (#92) | Outside the spec |
 | [0038](0038-macos-15-minimum.md) | Remote Display MC needs macOS 15, on the host and on the controller | Accepted | Departs ("macOS 14+ hosts"); the engine links only from 15.0 |
+| [0039](0039-engine-below-macos-15.md) | The engine runs below macOS 15 again: controller from 12.0, host from 14.0 | Proposed | Follows ("macOS 14+ hosts"); changes 0038 after 1.0.16-paq.1 |
