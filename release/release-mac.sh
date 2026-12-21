@@ -141,7 +141,10 @@ CODECS_MACOS=$(for a in "$CODECS"/*.a; do otool -l "$a"; done | awk '$1 == "mino
 if [ -z "$CODECS_MACOS" ] || ! macos_le "$CODECS_MACOS" "$CLIENT_MACOS"; then
   echo "ERROR: the codec libraries in $CODECS need macOS ${CODECS_MACOS:-?}, newer than $CLIENT_MACOS: rebuild them (release/README.md)"; exit 1
 fi
+# The crates that use the codec libraries keep the path and headers of their last build, and
+# cargo doesn't see either change: build them again, so what gets linked is what was checked.
 ( cd "$ROOT/engine/rustdesk" \
+  && cargo clean --release -p scrap -p hwcodec -p magnum-opus \
   && MACOSX_DEPLOYMENT_TARGET="$CLIENT_MACOS" CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --features flutter,hwcodec --lib \
   && strip -x target/release/liblibrustdesk.dylib \
   && MACOSX_DEPLOYMENT_TARGET="$SERVER_MACOS" cargo build --release --features hwcodec,screencapturekit --bin rustdesk )

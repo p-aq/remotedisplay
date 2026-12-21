@@ -63,6 +63,10 @@ vcpkg tool 2026-07-27.
 - **And, before notarizing, what each app declares:** `LSMinimumSystemVersion` and the
   main executable say the app's version, and no other Mach-O in it needs a newer one. The
   `rdmcd` the server bundles passes the import check again.
+- **The release builds the codec crates again every time.** scrap, hwcodec and magnum-opus
+  keep the path and headers of the libraries they last used, and cargo doesn't see either
+  change. Without this the check could pass on one set of libraries and the engine link
+  another.
 
 ## Consequences
 
@@ -71,19 +75,22 @@ vcpkg tool 2026-07-27.
   changes them.
 - **The codec versions change** from 1.0.16-paq.1's, to the ones the engine's sources
   name. The screen and camera paths need the usual Mac round before a release.
-- **Two toolchain steps before the next release build,** on the build Mac, outside the
-  repo: the vcpkg checkout moves to `9e593bb` with its tool (`bootstrap-vcpkg.sh`), and
-  the codec libraries are rebuilt (release/README.md). Until then `release-mac.sh` stops
-  at the codec check.
+- **The build Mac's toolchain moved on 2026-12-21,** outside the repo: vcpkg to `9e593bb`
+  with its tool (`bootstrap-vcpkg.sh`), and the codec libraries to 12.0 (release/README.md).
+  On another Mac, `release-mac.sh` stops at the codec check until both are done. The
+  libraries 1.0.16-paq.1 was built with are kept beside it, to build that release again.
 - **Not tested on macOS 12 to 14 yet.** The checks are static. Apple's virtualization runs
   macOS guests from 12, so a VM can try both apps (issue #59 sets up the bench); macOS 11
   can't be tried that way, and Xcode 27 doesn't build for it.
 
 ## As built
 
-Built and checked 2026-12-04 on Apple silicon, macOS 27.2, Xcode 27.2:
+Built 2026-12-21 on Apple silicon (macOS 27.2.1, Xcode 27.3) by `release-mac.sh
+--skip-android --skip-ios --skip-notarize` with no team set, so signed ad hoc. The whole
+script ran, both DMGs included, and every check passed:
 
-- **Codec libraries:** all ten static libraries in the install root say `minos 12.0`.
+- **Codec libraries:** all ten static libraries in `$VCPKG_ROOT/installed` say `minos 12.0`,
+  and both engine binaries carry aom 3.14.1.
 - **Engine:** `vtool` says 12.0 for the library and 14.0 for `rdmcd`. The library links
   compiler-rt's version check, and imports the two macOS 14 camera constants weakly.
   `check-macos-imports.sh` passes the library at 12.0 and `rdmcd` at 14.0. At 12.0 it names
@@ -91,11 +98,9 @@ Built and checked 2026-12-04 on Apple silicon, macOS 27.2, Xcode 27.2:
 - **Apps:**
   - **The controller:** every Mach-O says 12.0, except FlutterMacOS's 11.0.
   - **The server:** the app and `rdmcd` say 14.0, the microphone driver 12.0. Remote Display
-    Camera, built on its own (the ad hoc build leaves it out), says 14.0.
-- **The release checks, run from `release-mac.sh`'s own text,** pass on both apps. They stop
-  on the old 15.0 codec libraries, on 1.0.16-paq.1's 15.0 controller, and on a 14.0 server
-  app with a 15.0 `rdmcd` inside.
-- **`rdmcd --version`** runs.
+    Camera, built on its own (a build without profiles leaves it out), says 14.0.
+- **The checks also stop where they should:** on 1.0.16-paq.1's 15.0 codec libraries and
+  15.0 controller, and on a 14.0 server app with a 15.0 `rdmcd` inside.
 - **The engine's unit tests,** `cargo test --release --lib --features hwcodec` built for
   12.0: 318 pass, 15 ignored. With `flutter` they don't compile, before this change too: a
   test in `src/client/io_loop.rs` builds a `VideoThread` without `last_overflow_refresh`.

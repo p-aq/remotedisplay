@@ -60,8 +60,10 @@ binaries in git (`release/out/` is in .gitignore).
      sets it. Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
      tool 2026-07-27), from `engine/rustdesk`:
      `$VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root=$VCPKG_ROOT/installed`.
-     Then `cargo clean -p scrap` there: nothing tells cargo the libraries changed, so it would
-     keep scrap's bindings to the old headers and might not link the engine again.
+     Nothing tells cargo that the libraries changed or moved: the crates that use them keep
+     the old path and headers. `release-mac.sh` rebuilds those crates every time; before a
+     build by hand, run `cargo clean --release -p scrap -p hwcodec -p magnum-opus` there
+     (without `--release` it cleans nothing).
    - **compiler-rt**, which `engine/rustdesk/build.rs` links for `@available` checks; Rust
      1.81's link step leaves it out.
    The apps declare it in `server-mac/Info.plist` (`LSMinimumSystemVersion`) and
