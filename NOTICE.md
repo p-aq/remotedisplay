@@ -28,9 +28,9 @@ endorsed by Remote Display's author.
   own names and constants. Its LICENSE reserves the BlackHole name and branding. The device
   that users pick, its manufacturer and its bundle carry our names instead, but the compiled
   driver keeps the names that BlackHole's build constants don't cover: its function names
-  (such as the factory, `BlackHole_Create`), one log message, and the audio "box" it
-  publishes, whose name is "BlackHole Box", model "BlackHole" and manufacturer
-  "Existential Audio Inc.". Remote Display MC is not affiliated with or endorsed by
-  Existential Audio.
+  (such as the factory, `BlackHole_Create`, which the bundle's `Info.plist` also names), one
+  log message, and the Core Audio "box" object it publishes, whose name is "BlackHole Box",
+  model "BlackHole" and manufacturer "Existential Audio Inc.". Remote Display MC is not
+  affiliated with or endorsed by Existential Audio.
 - The Flutter, Rust and other third-party dependencies keep their own licenses; see
   the respective `pubspec.yaml`, `Cargo.toml` and license files in the tree.
