@@ -125,6 +125,6 @@
   "community_source": "Source code",
   "community_issues": "Report an issue",
   "community_contribute": "Contribute",
-  "footer": "Remote Display MC, an independent fork of <a href=\"https://remotedisplay.app\">Remote Display</a> (© 2026 Samuel Rioja) · Licensed under <a href=\"https://github.com/p-aq/remotedisplay/blob/main/LICENSE\">AGPL-3.0</a> · Built on a modified copy of <a href=\"https://github.com/rustdesk/rustdesk\">RustDesk</a> · Pairs with <a href=\"https://simpledisplay.app\">SimpleDisplay</a> · <a href=\"https://github.com/p-aq/remotedisplay/issues\">GitHub issues</a>",
+  "footer": "Remote Display MC, an independent fork of <a href=\"https://remotedisplay.app\">Remote Display</a> (© 2026 Samuel Rioja) · Licensed under <a href=\"https://github.com/p-aq/remotedisplay/blob/HEAD/LICENSE\">AGPL-3.0</a> · Built on a modified copy of <a href=\"https://github.com/rustdesk/rustdesk\">RustDesk</a> · Pairs with <a href=\"https://simpledisplay.app\">SimpleDisplay</a> · <a href=\"https://github.com/p-aq/remotedisplay/issues\">GitHub issues</a>",
   "community_contact": "Questions or feedback? Open a <a href=\"https://github.com/p-aq/remotedisplay/issues\">GitHub issue</a>."
 }
