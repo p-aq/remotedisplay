@@ -1,7 +1,8 @@
 # 0039. The engine runs below macOS 15 again: controller from 12.0, host from 14.0
 
-- **Status:** Proposed, 2026-12-04, for the release after 1.0.16-paq.1. Changes 0038's
-  minimums from that release on; 0038 stays true for 1.0.16-paq.1.
+- **Status:** Accepted, 2026-12-21 (Paolo; proposed 2026-12-04), for the release after
+  1.0.16-paq.1. Changes 0038's minimums from that release on; 0038 stays true for
+  1.0.16-paq.1. Not yet run on macOS 12, 13 or 14.
 - **Original design:** Follows the spec's "macOS 14+ hosts", and the controller's 12.0 from
   before 0038. Still above the original's 1.0.16, whose engine runs from macOS 11.
 
