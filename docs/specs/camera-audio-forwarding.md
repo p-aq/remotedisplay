@@ -1,6 +1,6 @@
 # Remote Display: Camera & Audio Forwarding Spec
 
-*Paolo Aquino · 2026-10-22 · [living copy](https://claude.ai/artifact/DWPz1w2gd7d6JxHsrrBZGN)*
+*Paolo Aquino · 2026-10-22*
 
 ## Summary
 
