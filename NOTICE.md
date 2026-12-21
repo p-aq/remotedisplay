@@ -25,8 +25,12 @@ endorsed by Remote Display's author.
   Existential Audio Inc., licensed under the GNU GPL-3.0, which section 13 of the AGPL-3.0
   lets us combine with. `server-mac/AudioDriver/BlackHole/` is BlackHole.c and its LICENSE at
   v0.7.2 (commit `561d934`), unmodified; Remote Display Microphone is built from it with our
-  own names and constants. Its LICENSE reserves the BlackHole name and branding, which
-  Remote Display Microphone doesn't use. Remote Display MC is not affiliated with or
-  endorsed by Existential Audio.
+  own names and constants. Its LICENSE reserves the BlackHole name and branding. The device
+  that users pick, its manufacturer and its bundle carry our names instead, but the compiled
+  driver keeps the names that BlackHole's build constants don't cover: its function names
+  (such as the factory, `BlackHole_Create`), one log message, and the audio "box" it
+  publishes, whose name is "BlackHole Box", model "BlackHole" and manufacturer
+  "Existential Audio Inc.". Remote Display MC is not affiliated with or endorsed by
+  Existential Audio.
 - The Flutter, Rust and other third-party dependencies keep their own licenses; see
   the respective `pubspec.yaml`, `Cargo.toml` and license files in the tree.
