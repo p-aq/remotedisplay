@@ -73,12 +73,13 @@ binaries in git (`release/out/` is in .gitignore).
    Before anything is signed, `release-mac.sh` stops if the codec libraries need a newer macOS
    than 12.0, if either engine binary's minimum (`vtool -show-build`) isn't its app's, or if
    either has a strong import newer than that: macOS won't start a binary missing one.
-   `release/check-macos-imports.sh` asks clang about every strong import that a header in the
-   SDK's `usr/include`, or in a framework the binary links, declares. It names what it can't
-   check: imports no header declares (the Objective-C runtime's, `_Unwind_*`, private ones
-   like `CGSCurrentCursorSeed`), and libraries the binary needs that none of the checked
-   imports come from (`Cocoa`, `QuartzCore`, …). A newer one of those would stop the binary
-   too, so look at the lists when they change. Before notarizing an app, it stops if the
+   `release/check-macos-imports.sh` asks clang about every strong C and Objective-C import
+   that a header in the SDK's `usr/include`, or in a framework the binary links, declares. It
+   names what it can't check: imports no header declares (the Objective-C runtime's, private
+   ones like `CGSCurrentCursorSeed`), C++ imports (`std::to_string(int)`, `__cxa_throw`), and
+   libraries the binary needs that none of the checked imports come from (`Cocoa`,
+   `QuartzCore`, …). A newer one of those would stop the binary too, so look at the lists when
+   they change. Before notarizing an app, it stops if the
    app's `LSMinimumSystemVersion` or main executable says another version, or any other
    Mach-O in it a newer one, and it checks the imports of the `rdmcd` the server bundles
    (`ENGINE_BIN` can be another binary). For a hand-built engine, export the same variable

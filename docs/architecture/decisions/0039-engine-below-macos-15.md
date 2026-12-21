@@ -59,7 +59,8 @@ vcpkg tool 2026-07-27.
     `release/check-macos-imports.sh`: clang's own availability check over
     `dyld_info -imports`, under each header in `usr/include` or a linked framework that
     mentions the import. What it can't check, it names for a person to judge: imports no
-    header declares, and needed libraries that none of the checked imports come from.
+    header declares, C++ imports, and needed libraries that none of the checked imports
+    come from.
 - **And, before notarizing, what each app declares:** `LSMinimumSystemVersion` and the
   main executable say the app's version, and no other Mach-O in it needs a newer one. The
   `rdmcd` the server bundles passes the import check again.
