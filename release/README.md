@@ -1,14 +1,14 @@
 # release/ — Remote Display MC binaries
 
-> **Current version: 1.0.16-paq.1**, build 18 (source of truth: `version:` in
-> `client/pubspec.yaml`, `1.0.16-paq.1+18`; it's reflected here, in `server-mac/Info.plist`,
+> **Current version: 1.0.16-paq.2**, build 19 (source of truth: `version:` in
+> `client/pubspec.yaml`, `1.0.16-paq.2+19`; it's reflected here, in `server-mac/Info.plist`,
 > and in the `v<version>` tag).
 >
 > **The fork's versions** (decision 0035): `X.Y.Z-paq.N`, where X.Y.Z is the original's
 > release the fork builds on and N counts the fork's releases on it, from 1. Apple's bundle
-> versions, which take only numbers, get `X.Y.Z.N` (`1.0.16.1`; Flutter makes it for the
-> client's macOS and iOS bundles). Windows' numeric file version is `X.Y.Z.B` (`1.0.16.18`).
-> Both apps show `1.0.16-paq.1 (18)`. Builds installed as 1.0.16 (17) don't see
+> versions, which take only numbers, get `X.Y.Z.N` (`1.0.16.2`; Flutter makes it for the
+> client's macOS and iOS bundles). Windows' numeric file version is `X.Y.Z.B` (`1.0.16.19`).
+> Both apps show `1.0.16-paq.2 (19)`. Builds installed as 1.0.16 (17) don't see
 > 1.0.16-paq.N as an update: update them by hand once.
 >
 > **Version bump**: only when explicitly requested. When requested, the number changes
