@@ -65,6 +65,13 @@ from outside.
   (`FfiModel.peerInfoEpoch`), says *"The connection dropped, so the camera turned off"*
   (issue #70). A switch-off from another window of the same session reads as a drop
   there.
+  **Since 2026-12-04** the same failure to start twice in a row is said both times
+  (issue #85). The engine reports only changes, and a camera or microphone that
+  doesn't start on the controller never asks the host, so the second
+  `camera-failed` left the state as it was and the line said nothing. Before turning
+  on a forward that stopped with a reason, the toolbar switches it off, which in the
+  engine only clears the reason and reports it; the try's result is then a change.
+  Each tap from the toolbar counts as a new try for the line's memory, as asking does.
 - **Since 2026-11-22** the session also shows what a Mac host's login response says
   about its screen and control, `rd_host_screen` and `rd_host_control` (PR #77,
   decision 0012). Without Screen Recording, the toolbar takes the engine's *Connected,
