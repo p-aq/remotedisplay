@@ -103,7 +103,7 @@
   "dl_win_installer": "Instalador",
   "dl_win_portable": "Portable",
   "dl_mac_title": "macOS",
-  "dl_mac_desc": "Cliente para otro Mac. macOS 12 o posterior.",
+  "dl_mac_desc": "Cliente para otro Mac. Mac con Apple silicon, macOS 12 o posterior.",
   "dl_mac_btn": "DMG",
   "dl_android_title": "Android",
   "dl_android_desc": "Teléfonos y tabletas, arm64.",

@@ -14,7 +14,9 @@
 > **Version bump**: only when explicitly requested. When requested, the number changes
 > in `client/pubspec.yaml` (`version: X.Y.Z-paq.N+B`, B the build number, always one more),
 > in `server-mac/Info.plist` (`CFBundleShortVersionString` `X.Y.Z.N`, `CFBundleVersion` B;
-> `release-mac.sh` stops if they don't match) and in this line, and the next release uses
+> `release-mac.sh` stops if they don't match), in the Windows fallbacks for a build that
+> passes no version (`VERSION_AS_STRING` in `client/windows/runner/Runner.rc`, `AppVersion`
+> in `release/windows/remotedisplay.iss`) and in this line, and the next release uses
 > the new tag. If not requested, the current version is reused (the artifacts are
 > re-uploaded/updated to the existing Release with `--clobber`).
 
