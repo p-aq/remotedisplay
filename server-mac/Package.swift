@@ -3,8 +3,8 @@ import PackageDescription
 
 let package = Package(
     name: "RemoteDisplayServer",
-    // macOS 15, as the engine it bundles (decision 0038). A string: .v15 needs tools 6.0.
-    platforms: [.macOS("15.0")],
+    // macOS 14, as the engine it bundles (decisions 0038, 0039).
+    platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
             name: "RemoteDisplayServer",
