@@ -83,4 +83,32 @@ images under `/Volumes/`).
 
 ## As built
 
-To be filled in from the verification build.
+Checked 2026-12-22 with a whole `release-mac.sh --skip-android --skip-ios --skip-notarize`
+run, signed ad hoc (no team, so without the camera extension, which paq.1 showed has no
+paths), against paq.1's apps as shipped:
+
+- **Paths:** the build Mac's path prefix occurs 60 times in the controller (1,737 in
+  paq.1): 59 in the library, the codec libraries' (opus 57, ffmpeg 2), and the registrant's 1
+  in `App.framework`. The server has 59 (1,038), all in `rdmcd`, the same codec ones. The
+  other 21 Mach-O files have none, and none has STABS left; their symbols are still there.
+  The engine's panic paths now read `/cargo/…` and `/rdmc/…`.
+- **rpath:** neither engine binary has an LC_RPATH. `otool -L` lists only system libraries
+  for `rdmcd`; the library's install name is `@rpath/liblibrustdesk.dylib`, the Runner loads
+  it by that name, weak as before, and the controller starts and maps it from its bundle.
+- **Unchanged:** both engine binaries keep `__CGPreLoginApp`; `vtool` says 12.0 for the
+  library and 14.0 for `rdmcd`, and every Mach-O in each app is within its app's minimum;
+  `check-macos-imports.sh` passes for both (937 and 986 strong imports).
+- **The check stops where it should:** on paq.1's apps it fails on both rustup LC_RPATHs and
+  on the `CARGO_HOME` paths (1,488 in the library, 913 in `rdmcd`); on test binaries, on a
+  path of the checkout beside the registrant's in an `App.framework`, and on a home-folder
+  path.
+- **What it doesn't touch:** the Runner and the server's executable keep the absolute rpath
+  into Xcode's Swift libraries that Xcode and SwiftPM add, after `/usr/lib/swift`. The
+  server links every Swift library by its `/usr/lib/swift` path and the Runner finds its
+  `@rpath` frameworks in its bundle first, so neither is used; it's not the toolchain rpath
+  #109 is about.
+- **For a build in a new worktree:** `release-mac.sh` needs the flutter_rust_bridge output,
+  which git ignores: `engine/rustdesk/src/bridge_generated.rs` and `bridge_generated.io.rs`
+  for the engine, `engine/rustdesk/flutter/lib/generated_bridge.dart` and
+  `generated_bridge.freezed.dart` for the controller (`tools/README.md` has the codegen
+  command). Without them the engine and then the controller stop at compile time.

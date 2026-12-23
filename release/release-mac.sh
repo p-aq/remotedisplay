@@ -187,7 +187,7 @@ ENGINE_ID=$(otool -D "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib"
 if [ "$ENGINE_ID" != "@rpath/liblibrustdesk.dylib" ]; then
   echo "ERROR: liblibrustdesk.dylib's install name is ${ENGINE_ID:-?}, not @rpath/liblibrustdesk.dylib"; exit 1
 fi
-if ! otool -l "$ROOT/engine/rustdesk/target/release/rustdesk" | grep -q 'segname __CGPreLoginApp'; then
+if ! otool -l "$ROOT/engine/rustdesk/target/release/rustdesk" | grep -c 'segname __CGPreLoginApp' > /dev/null; then   # -c reads it all: no SIGPIPE under pipefail
   echo "ERROR: rdmcd has no __CGPreLoginApp section (engine/rustdesk/.cargo/config.toml's rustflags were replaced)"; exit 1
 fi
 bash "$ROOT/release/check-build-paths.sh" \
