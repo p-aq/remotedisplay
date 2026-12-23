@@ -7,6 +7,15 @@ export PATH="$HOME/flutter/bin:$PATH"   # Flutter 3.24.5
 cd "$(dirname "$0")"
 flutter build macos --release
 APP=build/macos/Build/Products/Release/RemoteDisplayMC.app
+# Xcode's build action (not an archive) leaves each Swift and Objective-C binary's debug map:
+# STABS naming every source and object file by its absolute path on this Mac (the Runner and
+# the pods; #109, decision 0040). strip -S takes out only those: the symbols stay, and the
+# dSYMs Xcode made from the debug map are untouched. strip warns that the signature goes; the
+# codesign below signs everything again.
+while IFS= read -r -d '' f; do
+  case "$(file -b "$f")" in Mach-O*) ;; *) continue ;; esac
+  if nm -ap "$f" 2>/dev/null | grep -qE '^[0-9a-f]+ - [0-9a-f]{2} [0-9a-f]{4} +(SO|OSO) '; then strip -S "$f"; fi
+done < <(find "$APP" -type f -print0)
 # Sign with the team's identity when present (team-id.sh; Developer ID Application, else
 # Apple Development — see server-mac/sign-identity.sh), ad-hoc otherwise. Never an
 # identity of another organisation.

@@ -1,0 +1,86 @@
+# 0040. The Mac release binaries carry no path of the build Mac and no rpath into its Rust toolchain
+
+- **Status:** Proposed, 2026-12-22, for 1.0.16-paq.2 (issue #109).
+- **Original design:** Outside the spec. Leaves out upstream RustDesk's release `rpath` in
+  the Mac release build only; `engine/rustdesk/Cargo.toml` keeps `rpath = true`.
+
+## Context
+
+A blind audit of 1.0.16-paq.1 found two things in its apps (#109):
+
+- **An LC_RPATH into the build Mac's Rust toolchain.** Upstream's `[profile.release]
+  rpath = true` gives `liblibrustdesk.dylib` and `rdmcd`
+  `@loader_path/../../../../../../../toolchains/rustup/toolchains/1.81.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib`.
+  Neither loads a Rust dylib, so dyld never needs it. But the controller is signed with
+  `disable-library-validation`, and from an app folder nested deep enough in a folder a user
+  can write to, that path ends inside it.
+- **The build Mac's paths,** which name its drive, home folder and workspace layout.
+  Occurrences of the build Mac's path prefix in paq.1's apps:
+  - the engine: 1,564 in the library and 988 in `rdmcd`. Rust's panic locations and
+    `file!()` for every crate (crates.io and git sources under `CARGO_HOME`, the checkout's
+    own), and 59 in each from the codec libraries' C asserts (opus 57, ffmpeg 2), compiled
+    into vcpkg's static libraries with the paths of its `buildtrees`;
+  - the Swift and Objective-C binaries: the server's executable (50), the Runner (5) and
+    each of the 17 pods (6 to 20). It is their debug map, the STABS naming every source and
+    object file, which Xcode's build action (not an archive) and `swift build` leave in;
+  - `App.framework`: 1, the file: URI of the Dart plugin registrant that Flutter generates
+    in `client/.dart_tool/flutter_build`.
+
+The check the audit suggests, no `/Volumes/` or `/Users/` at all, can't be used as it
+stands: the engine's own code has both (an AppleScript that builds
+`"/Users/" & user & "/Library/Preferences/…"`, `launchctl` arguments, a test for disk
+images under `/Volumes/`).
+
+## Decision
+
+- **No rpath in the release engine.** `release/release-mac.sh` builds it with
+  `CARGO_PROFILE_RELEASE_RPATH=false`. `rpath = true` was also what gave the library its
+  install name, `@rpath/liblibrustdesk.dylib`, which the Runner records when Xcode links it;
+  without it `ld` writes the absolute `target/release/deps` path, and the controller couldn't
+  load its engine. So the library's build passes `-install_name @rpath/liblibrustdesk.dylib`
+  itself (`cargo rustc … -- -C link-arg=…`), and the script checks it.
+- **Rust paths remapped.** `--remap-path-prefix` maps the checkout to `/rdmc`, `CARGO_HOME`
+  to `/cargo` and `RUSTUP_HOME` to `/rustup`; a panic still says which crate and file
+  (`/cargo/registry/src/index.crates.io-…/<crate>/src/…`). The flags go in
+  `CARGO_TARGET_<host>_RUSTFLAGS`, which cargo adds to `engine/rustdesk/.cargo/config.toml`'s
+  `target.'cfg(target_os="macos")'` rustflags. `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`
+  would replace those and drop the `__CGPreLoginApp` section `rdmcd` needs at the login
+  window, so the script checks that the section is there.
+- **No debug map in the Swift and Objective-C binaries.** `strip -S` after they are built:
+  `client/build-sign.sh` on every Mach-O in the controller that has STABS,
+  `server-mac/Makefile` on the server's executable. It takes out only the STABS: the symbols
+  stay, for crash reports, and Xcode has already made its dSYMs from the debug map.
+- **A release check, `release/check-build-paths.sh`.** It runs on both engine binaries as
+  soon as they're built and on every Mach-O in both apps before notarizing, and stops the
+  build on an LC_RPATH with `rustlib` in it, or on any occurrence of the checkout,
+  `CARGO_HOME`, `RUSTUP_HOME` or the home folder.
+- **Two things stay, and the check counts them in its output instead of failing:** the codec
+  libraries' paths, and the registrant's URI in `App.framework`. Taking the first out means
+  rebuilding the codec libraries; the owner decides when (#109). The home folder is checked
+  only while `VCPKG_ROOT` is outside it, since the codec paths would be in it.
+
+## Consequences
+
+- **The rpath is gone and so are nearly all the paths**, but not every one: until the codec
+  libraries are rebuilt, both engine binaries still name the vcpkg folder they were built in
+  (59 each), and `App.framework` names the checkout once. Both show the drive and the
+  workspace folder.
+- **The codec libraries' paths** would go with `-ffile-prefix-map=<vcpkg>/buildtrees=/vcpkg`
+  in the overlay triplet (`VCPKG_C_FLAGS`, `VCPKG_CXX_FLAGS`) and a rebuild of the six
+  libraries in the shared `toolchains/vcpkg`, which other checkouts link; then the check
+  would cover the vcpkg folder too.
+- **The registrant's URI** has no option in Flutter 3.24's macOS build: it passes no
+  file-system root to the Dart compiler (only `flutter run`, `attach` and `build bundle`
+  take `--filesystem-root`). Building from a folder whose name says nothing, or a patched
+  `flutter_tools`, would remove it. Dart obfuscation is a separate choice.
+- **Windows, iOS and Android are unchanged, and not measured.** Each builds its engine
+  with cargo in its own script (`release/release-windows.ps1`, `tools/build-ios.sh`,
+  `tools/build-android.sh`), so the same remap would apply there, with a check on what each
+  packages; the iOS pods have the same debug map question, and a Windows DLL may also record
+  the path of its PDB.
+- **Builds by hand** (`tools/README.md`, `server-mac/README.md`) keep upstream's rpath and
+  the paths; only `release-mac.sh` builds what ships.
+
+## As built
+
+To be filled in from the verification build.

@@ -86,6 +86,16 @@ binaries in git (`release/out/` is in .gitignore).
    Mach-O in it a newer one, and it checks the imports of the `rdmcd` the server bundles
    (`ENGINE_BIN` can be another binary). For a hand-built engine, export the same variable
    first: 12.0 for the library, 14.0 for `rdmcd`.
+   No path of the build Mac ships either (decision 0040, #109). The engine is built without
+   upstream's release `rpath` (which pointed into the rustup toolchain) and with
+   `--remap-path-prefix` for the checkout, `CARGO_HOME` and `RUSTUP_HOME`;
+   `client/build-sign.sh` and `server-mac/Makefile` take the debug map out of the Swift and
+   Objective-C binaries (`strip -S`). `release/check-build-paths.sh` stops the build if a
+   Mach-O in either app still has an `LC_RPATH` into a Rust toolchain, or one of those paths
+   or the home folder's, and counts what stays by choice: the codec libraries' source paths
+   and `App.framework`'s Dart plugin registrant. Don't set `RUSTFLAGS` for an engine build:
+   it replaces `engine/rustdesk/.cargo/config.toml`'s rustflags, and `rdmcd` loses the
+   `__CGPreLoginApp` section the login window looks for (the script checks it).
    The Mac's `gh` must be authenticated as an account that can publish to the release repo
    (`RD_RELEASE_REPO`, by default `p-aq/remotedisplay`); then it uploads directly — step 4 (fetch
    from Windows) is only an alternative if it can't. All three scripts publish to the same repo,
