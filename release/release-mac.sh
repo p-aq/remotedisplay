@@ -156,6 +156,9 @@ fi
 #      replace those and drop the __CGPreLoginApp section rdmcd needs at the login window
 #      (checked below). Cargo splits the variable at spaces, so no path may have one.
 #    What stays, by choice, is in release/check-build-paths.sh.
+if [ -n "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}" ]; then   # set at all, even empty, cargo uses it
+  echo "ERROR: unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS: they replace engine/rustdesk/.cargo/config.toml's rustflags and the remap"; exit 1
+fi
 HOST_TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
 REMAP=""
 for p in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup" \

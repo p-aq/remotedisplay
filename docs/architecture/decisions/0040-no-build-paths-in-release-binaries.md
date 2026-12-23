@@ -52,12 +52,17 @@ images under `/Volumes/`).
   stay, for crash reports, and Xcode has already made its dSYMs from the debug map.
 - **A release check, `release/check-build-paths.sh`.** It runs on both engine binaries as
   soon as they're built and on every Mach-O in both apps before notarizing, and stops the
-  build on an LC_RPATH with `rustlib` in it, or on any occurrence of the checkout,
-  `CARGO_HOME`, `RUSTUP_HOME` or the home folder.
+  build on an LC_RPATH with `rustlib` in it, or on any path under `/Users/<name>/` or
+  `/Volumes/<name>/` (the issue's two patterns, with a folder name after them, which the
+  engine's own strings don't have), or under one of the build's folders wherever they are:
+  the checkout, `CARGO_HOME`, `RUSTUP_HOME`, `VCPKG_ROOT` and the home folder. That also
+  covers what the fixes above don't name: the pub cache, the Flutter SDK, an Xcode on
+  another drive. Paths packed next to each other are cut apart first, so one that is let
+  through can't carry the next.
 - **Two things stay, and the check counts them in its output instead of failing:** the codec
-  libraries' paths, and the registrant's URI in `App.framework`. Taking the first out means
-  rebuilding the codec libraries; the owner decides when (#109). The home folder is checked
-  only while `VCPKG_ROOT` is outside it, since the codec paths would be in it.
+  libraries' paths (any path with `/buildtrees/<port>/` for one of the six codec ports), and
+  the registrant's URI in `App.framework`, exactly. Taking the first out means rebuilding the
+  codec libraries; the owner decides when (#109).
 
 ## Consequences
 
@@ -99,9 +104,11 @@ paths), against paq.1's apps as shipped:
   library and 14.0 for `rdmcd`, and every Mach-O in each app is within its app's minimum;
   `check-macos-imports.sh` passes for both (937 and 986 strong imports).
 - **The check stops where it should:** on paq.1's apps it fails on both rustup LC_RPATHs and
-  on the `CARGO_HOME` paths (1,488 in the library, 913 in `rdmcd`); on test binaries, on a
-  path of the checkout beside the registrant's in an `App.framework`, and on a home-folder
-  path.
+  on 22 of the 25 Mach-O files (1,505 paths in the library, 929 in `rdmcd`, the debug maps,
+  the registrant of another checkout). On test binaries it fails on: a checkout path beside
+  the registrant's; a `CARGO_HOME` path packed after a codec path; a pub cache path in the
+  home folder with the default `VCPKG_ROOT`; an rpath into an Xcode on another drive; a
+  Flutter SDK path. It passes the engine's own `/Users/` and `/Volumes/` strings.
 - **What it doesn't touch:** the Runner and the server's executable keep the absolute rpath
   into Xcode's Swift libraries that Xcode and SwiftPM add, after `/usr/lib/swift`. The
   server links every Swift library by its `/usr/lib/swift` path and the Runner finds its
