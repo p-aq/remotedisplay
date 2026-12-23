@@ -141,11 +141,38 @@ CODECS_MACOS=$(for a in "$CODECS"/*.a; do otool -l "$a"; done | awk '$1 == "mino
 if [ -z "$CODECS_MACOS" ] || ! macos_le "$CODECS_MACOS" "$CLIENT_MACOS"; then
   echo "ERROR: the codec libraries in $CODECS need macOS ${CODECS_MACOS:-?}, newer than $CLIENT_MACOS: rebuild them (release/README.md)"; exit 1
 fi
+#    No path of this Mac and no LC_RPATH into its Rust toolchain in the engine (#109):
+#    - Upstream's `[profile.release] rpath = true` (engine/rustdesk/Cargo.toml) gives both
+#      binaries an LC_RPATH to rustup's lib/rustlib folder, relative to target/release. They
+#      load no Rust dylib (otool -L), and the controller disables library validation, so
+#      CARGO_PROFILE_RELEASE_RPATH=false leaves it out. rpath = true is also what gives the
+#      client library its @rpath install name, which the Runner records when Xcode links it:
+#      without it ld writes the absolute target/release/deps path, so the library's build
+#      passes the install name itself (checked below).
+#    - --remap-path-prefix for this checkout, CARGO_HOME and RUSTUP_HOME: panic messages and
+#      file!() carry the source path of every crate (path, crates.io and git). It goes in
+#      CARGO_TARGET_<host>_RUSTFLAGS, which cargo adds to .cargo/config.toml's
+#      target.'cfg(target_os="macos")' rustflags. RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS would
+#      replace those and drop the __CGPreLoginApp section rdmcd needs at the login window
+#      (checked below). Cargo splits the variable at spaces, so no path may have one.
+#    What stays, by choice, is in release/check-build-paths.sh.
+if [ -n "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}" ]; then   # set at all, even empty, cargo uses it
+  echo "ERROR: unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS: they replace engine/rustdesk/.cargo/config.toml's rustflags and the remap"; exit 1
+fi
+HOST_TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+REMAP=""
+for p in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup" \
+         "$ROOT=/rdmc" "$(cd "$ROOT" && pwd -P)=/rdmc"; do
+  case "$p" in *[[:space:]]*) echo "ERROR: --remap-path-prefix can't take a path with a space: $p"; exit 1;; esac
+  REMAP="$REMAP --remap-path-prefix=$p"
+done
 # The crates that use the codec libraries keep the path and headers of their last build, and
 # cargo doesn't see either change: build them again, so what gets linked is what was checked.
 ( cd "$ROOT/engine/rustdesk" \
+  && export CARGO_PROFILE_RELEASE_RPATH=false "CARGO_TARGET_$(printf '%s' "$HOST_TRIPLE" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=${REMAP# }" \
   && cargo clean --release -p scrap -p hwcodec -p magnum-opus \
-  && MACOSX_DEPLOYMENT_TARGET="$CLIENT_MACOS" CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --features flutter,hwcodec --lib \
+  && MACOSX_DEPLOYMENT_TARGET="$CLIENT_MACOS" CARGO_PROFILE_RELEASE_STRIP=false cargo rustc --release --features flutter,hwcodec --lib \
+       -- -C link-arg=-Wl,-install_name,@rpath/liblibrustdesk.dylib \
   && strip -x target/release/liblibrustdesk.dylib \
   && MACOSX_DEPLOYMENT_TARGET="$SERVER_MACOS" cargo build --release --features hwcodec,screencapturekit --bin rustdesk )
 check_engine_macos() { # check_engine_macos <binary> <macOS>
@@ -157,6 +184,17 @@ check_engine_macos() { # check_engine_macos <binary> <macOS>
 }
 check_engine_macos "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" "$CLIENT_MACOS"
 check_engine_macos "$ROOT/engine/rustdesk/target/release/rustdesk" "$SERVER_MACOS"
+# The install name the Runner will load the library by, and the section the login window
+# looks for in rdmcd (see the engine build above).
+ENGINE_ID=$(otool -D "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" | sed -n 2p)
+if [ "$ENGINE_ID" != "@rpath/liblibrustdesk.dylib" ]; then
+  echo "ERROR: liblibrustdesk.dylib's install name is ${ENGINE_ID:-?}, not @rpath/liblibrustdesk.dylib"; exit 1
+fi
+if ! otool -l "$ROOT/engine/rustdesk/target/release/rustdesk" | grep -c 'segname __CGPreLoginApp' > /dev/null; then   # -c reads it all: no SIGPIPE under pipefail
+  echo "ERROR: rdmcd has no __CGPreLoginApp section (engine/rustdesk/.cargo/config.toml's rustflags were replaced)"; exit 1
+fi
+bash "$ROOT/release/check-build-paths.sh" \
+  "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" "$ROOT/engine/rustdesk/target/release/rustdesk" || exit 1
 echo "engine: client library macOS $CLIENT_MACOS, rdmcd macOS $SERVER_MACOS, codec libraries $CODECS_MACOS"
 # Each app must declare the macOS its engine is built for, and nothing inside it may need a
 # newer one: LSMinimumSystemVersion (server-mac/Info.plist; the client's comes from its
@@ -196,6 +234,7 @@ if [ $SKIP_CLIENT = 0 ]; then
   STAGED="$ROOT/client/build/macos/Build/Products/Release/Remote Display MC.app"
   rm -rf "$STAGED"; cp -R "$CLIENT_APP" "$STAGED"
   check_bundle_macos "$STAGED" "$CLIENT_MACOS"
+  bash "$ROOT/release/check-build-paths.sh" "$STAGED" || exit 1
   notarize_app "$STAGED"
   make_dmg "$STAGED" "$OUT/RDMC-$VER-macos-client.dmg" "Remote Display MC"
 fi
@@ -210,6 +249,7 @@ if [ $SKIP_SERVER = 0 ]; then
   # The rdmcd it ships: ENGINE_BIN may be another binary than the one checked above.
   bash "$ROOT/release/check-macos-imports.sh" \
     "$ROOT/server-mac/.build/Remote Display MC Server.app/Contents/MacOS/rdmcd" "$SERVER_MACOS" || exit 1
+  bash "$ROOT/release/check-build-paths.sh" "$ROOT/server-mac/.build/Remote Display MC Server.app" || exit 1
   notarize_app "$ROOT/server-mac/.build/Remote Display MC Server.app"
   make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server"
 fi

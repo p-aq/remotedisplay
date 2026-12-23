@@ -117,6 +117,10 @@ bundle: build driver $(if $(filter yes,$(CAMERA)),camera)
 	@mkdir -p "$(MACOS_DIR)" "$(RES_DIR)"
 	@test -n "$(BUILD_DIR)" || { echo "ERROR: swift build gave no binary path"; exit 1; }
 	@cp "$(BINARY)" "$(MACOS_DIR)/$(APP_NAME)"
+	@# swift build leaves the debug map: STABS naming every source and object file by its
+	@# absolute path on this Mac (#109, decision 0040). strip -S takes out only those, the
+	@# symbols stay; it warns that the signature goes, and `sign` signs the app again.
+	@strip -S "$(MACOS_DIR)/$(APP_NAME)"
 	@test -x "$(ENGINE_BIN)" || { echo "ERROR: ENGINE_BIN=$(ENGINE_BIN) does not exist (build the engine first)"; exit 1; }
 	@cp "$(ENGINE_BIN)" "$(MACOS_DIR)/rdmcd"
 	@chmod +x "$(MACOS_DIR)/rdmcd"
