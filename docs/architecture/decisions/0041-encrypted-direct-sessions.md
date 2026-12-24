@@ -67,11 +67,16 @@ proof leaves.** Nobody vouches for the key, so `host_key::confirm` runs where up
   Mac shows the new key* is ticked.
 
 The pin is a typed field, `PeerConfig.host_key` (base64), not a peer option, so the UI's
-option calls can't write it, and `handle_peer_info` writes it again with the login's peer info
-(a recent-peers load deletes peer files that have none yet). The fingerprint is the first 16
+option calls can't write it, and `handle_peer_info` writes it again with the login's peer info.
+A recent-peers load (`PeerConfig::batch_peers`) deletes peer files that have no peer info yet;
+it keeps one with a pin, so a key accepted before a first successful login (a wrong password, a
+closed password box) is still pinned next time and a different key shows *changed*, not *new*.
+The fingerprint is the first 16
 bytes of SHA-256 of the key, in eight groups of four hex digits, in both apps. While the user
 reads the prompt the controller sends an empty message every 10 s, so the host does not close
-the connection at its 30 s idle timeout.
+the connection at its 30 s idle timeout. The handshake's refusals (a plaintext host, a key or
+signature that doesn't verify) are shown without upstream's retry countdown
+(`host_key::is_final_error` in `check_if_retry`): trying again would only repeat them.
 
 **The login proof is bound to the host key.** On a direct session both sides compute
 `SHA256(h1 + challenge + "rdmc-direct-login-v1" + host key)` (`host_key::login_proof`, used by

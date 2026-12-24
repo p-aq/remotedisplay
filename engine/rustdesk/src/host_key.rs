@@ -36,6 +36,26 @@ pub const OLD_CONTROLLER_ERROR: &str = "This Mac only accepts encrypted connecti
 /// What the controller says when the host starts with a plaintext login instead.
 pub const OLD_HOST_ERROR: &str = "This computer's server doesn't encrypt connections, so Remote Display MC won't connect to it. Update Remote Display MC Server on it to 1.0.16-paq.2 or later.";
 
+/// What the controller says when the host's first message is not a signed key, or its key or
+/// signature is not valid.
+const NOT_ENCRYPTED_ERROR: &str = "The computer didn't start an encrypted session.";
+const INVALID_KEY_ERROR: &str = "The computer sent an invalid key.";
+const BAD_SIGNATURE_ERROR: &str = "The computer's key signature doesn't verify.";
+
+/// Whether a connection error is one of the handshake's refusals, which trying again would
+/// only repeat: the session shows it without counting down to a retry.
+pub fn is_final_error(text: &str) -> bool {
+    [
+        OLD_HOST_ERROR,
+        OLD_CONTROLLER_ERROR,
+        NOT_ENCRYPTED_ERROR,
+        INVALID_KEY_ERROR,
+        BAD_SIGNATURE_ERROR,
+    ]
+    .iter()
+    .any(|m| text.contains(m))
+}
+
 /// Mixed into the login proof of a direct session, with the host key.
 const LOGIN_CONTEXT: &[u8] = b"rdmc-direct-login-v1";
 
@@ -140,7 +160,10 @@ pub fn global_login_blocked() -> bool {
 }
 
 pub fn record_global_login_failure() {
-    GLOBAL_FAILURES.lock().unwrap().record(hbb_common::get_time());
+    GLOBAL_FAILURES
+        .lock()
+        .unwrap()
+        .record(hbb_common::get_time());
 }
 
 /// Host side of a direct connection: our box key, signed, and our long-term key go out; the
@@ -184,7 +207,9 @@ pub async fn host_handshake(stream: &mut Stream) -> ResultType<()> {
         _ => {
             let mut msg = Message::new();
             msg.set_login_response(LoginResponse {
-                union: Some(login_response::Union::Error(OLD_CONTROLLER_ERROR.to_owned())),
+                union: Some(login_response::Union::Error(
+                    OLD_CONTROLLER_ERROR.to_owned(),
+                )),
                 ..Default::default()
             });
             timeout(1_000, stream.send(&msg)).await.ok();
@@ -222,12 +247,12 @@ pub async fn controller_handshake(conn: &mut Stream) -> ResultType<Vec<u8>> {
             union: Some(login_response::Union::Error(err)),
             ..
         })) => bail!(err),
-        _ => bail!("The computer didn't start an encrypted session."),
+        _ => bail!(NOT_ENCRYPTED_ERROR),
     };
-    let host_pk = sign::PublicKey::from_slice(&si.direct_pk)
-        .ok_or_else(|| anyhow!("The computer sent an invalid key."))?;
+    let host_pk =
+        sign::PublicKey::from_slice(&si.direct_pk).ok_or_else(|| anyhow!(INVALID_KEY_ERROR))?;
     let (_, their_pk_b, _, kx_version) = crate::common::decode_id_pk_dtls(&si.id, &host_pk)
-        .map_err(|_| anyhow!("The computer's key signature doesn't verify."))?;
+        .map_err(|_| anyhow!(BAD_SIGNATURE_ERROR))?;
     let picked = tcp::kx_version_for(kx_version);
     if picked < 1 {
         bail!(OLD_HOST_ERROR);
@@ -335,7 +360,8 @@ pub async fn confirm(
     let lc = interface.get_lch();
     let (id, pinned_here) = {
         let lc = lc.read().unwrap();
-        (lc.get_id().to_owned(), lc.host_key.clone())
+        // From the file: another session may have pinned it since this one loaded.
+        (lc.get_id().to_owned(), lc.load_config().host_key)
     };
     let state = pin_state(&id, &pinned_here, key);
     let asked = match &state {
@@ -410,16 +436,16 @@ mod tests {
         let client = client.unwrap();
         let (server, _) = server.unwrap();
         let local = server.local_addr().unwrap();
-        (
-            Stream::from(client, addr),
-            Stream::from(server, local),
-        )
+        (Stream::from(client, addr), Stream::from(server, local))
     }
 
     #[test]
     fn challenge_is_32_random_bytes() {
         let a = new_challenge();
-        assert_eq!(base64::decode(&a, base64::Variant::Original).unwrap().len(), 32);
+        assert_eq!(
+            base64::decode(&a, base64::Variant::Original).unwrap().len(),
+            32
+        );
         assert_ne!(a, new_challenge());
     }
 
@@ -450,7 +476,9 @@ mod tests {
     fn fingerprint_is_eight_groups_of_hex() {
         let fp = fingerprint(&[7u8; 32]);
         assert_eq!(fp.split(' ').count(), 8);
-        assert!(fp.split(' ').all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_hexdigit())));
+        assert!(fp
+            .split(' ')
+            .all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_hexdigit())));
         assert_ne!(fp, fingerprint(&[8u8; 32]));
     }
 
@@ -465,14 +493,19 @@ mod tests {
         let mut hasher = Sha256::new();
         hasher.update(h1);
         hasher.update(b"challenge");
-        assert_eq!(login_proof(&h1, b"challenge", None), hasher.finalize()[..].to_vec());
+        assert_eq!(
+            login_proof(&h1, b"challenge", None),
+            hasher.finalize()[..].to_vec()
+        );
     }
 
     #[tokio::test]
     async fn handshake_encrypts_and_returns_the_host_key() {
         let (mut client, mut server) = pair().await;
-        let (host, controller) =
-            tokio::join!(host_handshake(&mut server), controller_handshake(&mut client));
+        let (host, controller) = tokio::join!(
+            host_handshake(&mut server),
+            controller_handshake(&mut client)
+        );
         host.unwrap();
         let key = controller.unwrap();
         assert_eq!(key, Config::get_key_pair().1);
@@ -497,6 +530,20 @@ mod tests {
         let err = controller_handshake(&mut client).await.unwrap_err();
         assert_eq!(err.to_string(), OLD_HOST_ERROR);
         assert!(!client.is_secured());
+        // Shown as it is: trying again would only repeat it.
+        let shown = format!("{err}");
+        assert!(!crate::client::check_if_retry(
+            "error",
+            "Connection Error",
+            &shown,
+            false
+        ));
+        assert!(crate::client::check_if_retry(
+            "error",
+            "Connection Error",
+            "Reset by the peer",
+            false
+        ));
     }
 
     #[tokio::test]
@@ -574,6 +621,10 @@ mod tests {
         assert!(!may_lend(&c, &to));
         to.host_key = encode(&key);
         assert!(may_lend(&c, &to));
+        // A pin saved before any login (no platform yet) survives the recent list's loader.
+        let filter = Some(vec![other.to_owned()]);
+        PeerConfig::batch_peers(&PeerConfig::get_vec_id_modified_time_path(&filter), 0, None);
+        assert_eq!(pin_state(here, "", &key), Pin::KnownElsewhere);
         PeerConfig::remove(other);
     }
 }

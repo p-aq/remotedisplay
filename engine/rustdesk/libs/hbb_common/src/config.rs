@@ -2051,7 +2051,9 @@ impl PeerConfig {
             .iter()
             .map(|(id, t, p)| {
                 let c = PeerConfig::load(&id);
-                if c.info.platform.is_empty() {
+                // remotedisplay: a host key pinned before a first login has no platform yet
+                // and must not be dropped (decision 0041).
+                if c.info.platform.is_empty() && c.host_key.is_empty() {
                     fs::remove_file(p).ok();
                 }
                 (id.clone(), t.clone(), c)
