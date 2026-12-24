@@ -258,8 +258,14 @@ impl<T: InvokeUiSession> Remote<T> {
                 if crate::common::is_direct_ip_access(&self.handler.get_id()) {
                     let accepted = match pk.as_deref() {
                         Some(key) => {
-                            crate::host_key::confirm(&self.handler, &mut self.receiver, &mut peer, key)
-                                .await
+                            crate::host_key::confirm(
+                                &self.handler,
+                                &mut self.receiver,
+                                &mut peer,
+                                key,
+                                true,
+                            )
+                            .await
                         }
                         None => false,
                     };
@@ -270,8 +276,14 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
-                    self.handler
-                        .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
+                    // remotedisplay: a direct session shows the host key as both apps do.
+                    self.handler.set_fingerprint(
+                        if crate::common::is_direct_ip_access(&self.handler.get_id()) {
+                            crate::host_key::fingerprint(&pk.unwrap_or_default())
+                        } else {
+                            crate::common::pk_to_fingerprint(pk.unwrap_or_default())
+                        },
+                    );
                 }
 
                 // just build for now

@@ -15,7 +15,7 @@ use bytes::Bytes;
 use hbb_common::{
     anyhow::anyhow,
     bail,
-    config::{Config, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
+    config::{Config, LanPeers, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
     log,
     protobuf::Message as _,
     rendezvous_proto::IdPk,
@@ -42,6 +42,10 @@ const NOT_ENCRYPTED_ERROR: &str = "The computer didn't start an encrypted sessio
 const INVALID_KEY_ERROR: &str = "The computer sent an invalid key.";
 const BAD_SIGNATURE_ERROR: &str = "The computer's key signature doesn't verify.";
 
+/// What a port-forward window says instead of asking about a key: its mappings share one
+/// answer, so a key is checked in a desktop session first.
+const PORT_FORWARD_NEEDS_PIN_ERROR: &str = "Port forwarding works only with a computer whose key this device already knows. Connect to it once from Remote Display MC and check its key first.";
+
 /// Whether a connection error is one of the handshake's refusals, which trying again would
 /// only repeat: the session shows it without counting down to a retry.
 pub fn is_final_error(text: &str) -> bool {
@@ -51,6 +55,7 @@ pub fn is_final_error(text: &str) -> bool {
         NOT_ENCRYPTED_ERROR,
         INVALID_KEY_ERROR,
         BAD_SIGNATURE_ERROR,
+        PORT_FORWARD_NEEDS_PIN_ERROR,
     ]
     .iter()
     .any(|m| text.contains(m))
@@ -157,6 +162,38 @@ pub fn global_login_blocked() -> bool {
         .lock()
         .unwrap()
         .blocked(hbb_common::get_time())
+}
+
+/// Whether failures from `ip` count toward, and are refused by, the host-wide cap. Tailscale
+/// addresses (100.64.0.0/10, fd7a:115c:a1e0::/48) can't be taken from the LAN, so a flood
+/// from there can't lock the owner's own devices out; their per-address limits still apply.
+pub fn under_global_cap(ip: &str) -> bool {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => u32::from(v4) & 0xFFC0_0000 != 0x6440_0000,
+        Ok(std::net::IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => u32::from(v4) & 0xFFC0_0000 != 0x6440_0000,
+            None => v6.segments()[..3] != [0xfd7a, 0x115c, 0xa1e0],
+        },
+        Err(_) => true,
+    }
+}
+
+/// Whether the IP whitelist lets `ip` in, read as the login's own check reads it. A direct
+/// connection asks before the handshake, so an address left out gets nothing, not even the
+/// host key or engine id.
+pub fn whitelisted(ip: std::net::IpAddr) -> bool {
+    use cidr_utils::cidr::IpCidr;
+    use std::str::FromStr;
+    let whitelist: Vec<String> = Config::get_option("whitelist")
+        .split(',')
+        .filter(|x| !x.is_empty())
+        .map(|x| x.to_owned())
+        .collect();
+    whitelist.is_empty()
+        || whitelist.iter().any(|x| x == "0.0.0.0")
+        || whitelist
+            .iter()
+            .any(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(ip)))
 }
 
 pub fn record_global_login_failure() {
@@ -319,16 +356,43 @@ fn others_with_key(id: &str, key: &str) -> Vec<(String, PeerConfig)> {
         .collect()
 }
 
+/// The key pinned for the computer this address says it is: its engine id from a discovery
+/// reply or an earlier login, matched against the engine ids of pinned addresses. Another key
+/// here is then a changed key, not a first connection.
+fn claimed_pin(id: &str) -> Option<String> {
+    let mut claimed: Vec<String> = LanPeers::load()
+        .peers
+        .into_iter()
+        .filter(|p| p.id == id && !p.machine_id.is_empty())
+        .map(|p| p.machine_id)
+        .collect();
+    let here = PeerConfig::load(id).info.machine_id;
+    if !here.is_empty() {
+        claimed.push(here);
+    }
+    if claimed.is_empty() {
+        return None;
+    }
+    PeerConfig::get_vec_id_modified_time_path(&None)
+        .into_iter()
+        .filter(|(other, _, _)| other != id)
+        .map(|(other, _, _)| PeerConfig::load(&other))
+        .find(|c| !c.host_key.is_empty() && claimed.contains(&c.info.machine_id))
+        .map(|c| c.host_key)
+}
+
 pub fn pin_state(id: &str, pinned_here: &str, key: &[u8]) -> Pin {
     let key = encode(key);
     if pinned_here == key {
         Pin::Known
     } else if !pinned_here.is_empty() {
         Pin::Changed(pinned_here.to_owned())
-    } else if others_with_key(id, &key).is_empty() {
-        Pin::New
-    } else {
+    } else if !others_with_key(id, &key).is_empty() {
         Pin::KnownElsewhere
+    } else if let Some(pinned) = claimed_pin(id) {
+        Pin::Changed(pinned)
+    } else {
+        Pin::New
     }
 }
 
@@ -350,12 +414,14 @@ pub fn may_lend(from: &PeerConfig, to: &PeerConfig) -> bool {
 /// at a first connection and when the key has changed. True: go on, and the key is pinned
 /// for this address and set for the login. False: stop before any login proof is sent.
 /// `peer` gets an empty message every few seconds while the user reads, so the host does
-/// not close the connection for silence.
+/// not close the connection for silence. Without `ask` (a port-forward window, whose mappings
+/// share one answer) a key that would need the question is refused.
 pub async fn confirm(
     interface: &impl Interface,
     receiver: &mut UnboundedReceiver<Data>,
     peer: &mut Stream,
     key: &[u8],
+    ask: bool,
 ) -> bool {
     let lc = interface.get_lch();
     let (id, pinned_here) = {
@@ -382,7 +448,7 @@ pub async fn confirm(
             "This computer's key has changed",
             format!(
                 "{id} answered with a different key from the one this device remembers for \
-                 it, so the connection stopped before your password was sent. It may be \
+                 that computer, so the connection stopped before your password was sent. It may be \
                  another computer on that address, a server set up again, or someone \
                  intercepting the connection.\n\nRemembered: {}\nNow: {}\n\nTrust the new \
                  key only if Remote Display MC Server on your Mac shows it.",
@@ -391,6 +457,15 @@ pub async fn confirm(
             ),
         )),
     };
+    if asked.is_some() && !ask {
+        interface.msgbox(
+            "error",
+            "Connection Error",
+            PORT_FORWARD_NEEDS_PIN_ERROR,
+            "",
+        );
+        return false;
+    }
     if let Some((kind, title, text)) = asked {
         interface.msgbox(kind, title, &text, "");
         let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(10));
@@ -625,6 +700,25 @@ mod tests {
         let filter = Some(vec![other.to_owned()]);
         PeerConfig::batch_peers(&PeerConfig::get_vec_id_modified_time_path(&filter), 0, None);
         assert_eq!(pin_state(here, "", &key), Pin::KnownElsewhere);
+        // An address that says it is that computer, with another key: changed, not new.
+        c.info.machine_id = "rdmc-test-machine".to_owned();
+        c.store(other);
+        let mut claims = PeerConfig::default();
+        claims.info.machine_id = "rdmc-test-machine".to_owned();
+        claims.store(here);
+        assert_eq!(pin_state(here, "", &[1u8; 32]), Pin::Changed(encode(&key)));
+        PeerConfig::remove(here);
         PeerConfig::remove(other);
+    }
+
+    #[test]
+    fn tailscale_addresses_stay_outside_the_global_cap() {
+        assert!(!under_global_cap("100.64.0.2"));
+        assert!(!under_global_cap("100.127.255.254"));
+        assert!(!under_global_cap("::ffff:100.100.1.1"));
+        assert!(!under_global_cap("fd7a:115c:a1e0::1"));
+        assert!(under_global_cap("192.168.1.5"));
+        assert!(under_global_cap("100.128.0.1"));
+        assert!(under_global_cap("fe80::1"));
     }
 }

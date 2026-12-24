@@ -188,7 +188,7 @@ async fn connect_and_login(
     // remotedisplay: as in io_loop, a direct session needs a host key the user knows.
     if crate::common::is_direct_ip_access(id) {
         let accepted = match pk.as_deref() {
-            Some(key) => crate::host_key::confirm(&interface, ui_receiver, &mut stream, key).await,
+            Some(key) => crate::host_key::confirm(&interface, ui_receiver, &mut stream, key, false).await,
             None => false,
         };
         if !accepted {
@@ -446,7 +446,7 @@ async fn connect_and_login_mux(
     // remotedisplay: as in io_loop, a direct session needs a host key the user knows.
     if crate::common::is_direct_ip_access(id) {
         let accepted = match pk.as_deref() {
-            Some(key) => crate::host_key::confirm(&interface, ui_receiver, &mut stream, key).await,
+            Some(key) => crate::host_key::confirm(&interface, ui_receiver, &mut stream, key, false).await,
             None => false,
         };
         if !accepted {

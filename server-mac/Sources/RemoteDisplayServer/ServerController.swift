@@ -325,8 +325,8 @@ final class ServerController {
         // connection handler (`Input thread exited` every 2s).
         serviceRunning = processRunning()
         portSharedWith = serviceRunning ? otherListener() : nil
-        if serviceRunning, hostKeyFingerprint.isEmpty,
-           hostKeyCheckedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+        // Again every 30 s: the key is made anew if the engine's config is deleted.
+        if serviceRunning, hostKeyCheckedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
             hostKeyCheckedAt = Date()
             hostKeyFingerprint = run(enginePath, ["--host-key-fingerprint"])
                 .trimmingCharacters(in: .whitespacesAndNewlines)

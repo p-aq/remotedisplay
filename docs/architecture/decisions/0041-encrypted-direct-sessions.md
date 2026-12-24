@@ -103,9 +103,15 @@ have.
 **The host side's smaller fixes.** The login challenge is 32 random bytes from the OS (as
 base64: the field is a string, and every controller hashes the string's bytes). Beside the
 per-address limits, failed logins across every address are capped at 20 a minute and 100 an
-hour (fixed windows); while the cap holds, every login is refused, the owner's too, at most
-until the hour turns. The direct listener binds without `SO_REUSEPORT` (SO_REUSEADDR stays, for
-restarts), so another program can no longer bind 21118 beside it and take its connections;
+hour (fixed windows); while the cap holds, every login from outside Tailscale is refused, the
+owner's too, until the window turns. Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48)
+can't be taken from the LAN, so their failures count only against their own per-address limits
+and the cap never refuses them: a LAN flood can't lock the owner's Tailscale route out. A
+direct connection from an address the IP whitelist leaves out is closed before the handshake,
+so it learns neither the host key nor the engine id. The direct listener binds without
+`SO_REUSEPORT` (SO_REUSEADDR stays, for restarts), so another user's program can no longer bind
+21118 beside it and take its connections (a program of the same user can still bind one
+specific address, but it can read the host's key file anyway);
 while another program holds the port, the engine retries every 5 s (it used to wait for a port
 change), and the server app says *… holds port 21118: turn its service off*. The port sharing
 was never needed by this fork: decision 0036 only described its effect.
@@ -145,10 +151,22 @@ de), the README, the camera and audio spec and decision 0003 now say what is tru
 - A first-use impostor that the owner lets through gets one login proof bound to its own key:
   no session on the real Mac, but an offline guess at the password, as before (see the PAKE
   option).
-- An attacker with many addresses can hold every login off for up to an hour with 100 wrong
-  ones; this bounds online guessing at 100 an hour instead of ~31 per address.
+- An attacker with many LAN addresses can hold every login from outside Tailscale off with 100
+  wrong ones an hour, and renew it every hour; this bounds online guessing at 100 an hour
+  instead of ~31 per address. Logins through Tailscale still work, and restarting the server
+  (the counters live in memory) or an IP whitelist ends it.
+- A new address that says it is a computer with a pinned key (its engine id in a discovery
+  reply or an earlier login) and answers with another key gets *This computer's key has
+  changed*, not the first-connection prompt.
+- A port-forward window doesn't ask about keys (its mappings share one answer): it needs a key
+  already pinned, from a desktop session.
 - Port forwards and file transfers from the controller take the same handshake, pin check and
   bound proof.
+- Known limits: removing an address in the home deletes its pin with it, so a key that changed
+  there shows as new afterwards; a pin made before a first successful login is kept but not
+  listed in the home until a login fills in its peer info; the session chip says *Encrypted ·
+  host key verified* from the moment the stream is encrypted, while the key prompt is still
+  open.
 - Tested: engine unit tests (`host_key::tests`: handshake round trip, a plaintext host and a
   plaintext controller refused, a key that did not sign refused, pins known/new/changed/known
   elsewhere, password borrowing only by key, bound proof, 32-byte challenge, the global cap);

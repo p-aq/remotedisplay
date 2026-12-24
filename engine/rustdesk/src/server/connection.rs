@@ -4539,7 +4539,7 @@ impl Connection {
             return;
         }
 
-        if !remove && i != FAILURE_IDX_ID_WHITELIST {
+        if !remove && i != FAILURE_IDX_ID_WHITELIST && crate::host_key::under_global_cap(&self.ip) {
             crate::host_key::record_global_login_failure();
         }
         let map_mutex = &LOGIN_FAILURES[i];
@@ -4655,9 +4655,15 @@ impl Connection {
         }
 
         // remotedisplay: many addresses no longer mean many guesses (decision 0041).
-        if i != FAILURE_IDX_ID_WHITELIST && crate::host_key::global_login_blocked() {
+        if i != FAILURE_IDX_ID_WHITELIST
+            && crate::host_key::under_global_cap(&self.ip)
+            && crate::host_key::global_login_blocked()
+        {
             log::warn!("login from {} refused: too many failed logins on this host", self.ip);
-            self.send_login_error("Too many wrong attempts").await;
+            self.send_login_error(
+                "Too many failed logins on this Mac. Try again later, or connect through Tailscale.",
+            )
+            .await;
             return (((0, 0, 0), time), false);
         }
         // IPv6 addresses are cheap to make so we check prefix/netblock as well
