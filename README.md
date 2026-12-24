@@ -60,8 +60,9 @@ themselves are the Mac's business (add virtual ones with
   sound and privacy mode are on; terminal, file transfer, TCP tunnels and restarting the Mac
   are off unless turned on in the server's window, which also has *View only*, *Tailscale
   only*, LAN discovery, locking the Mac when the last session ends (on) and an idle disconnect
-  (off). Changing the password needs the current one, or Touch ID or the Mac's login password.
-  Details in [`server-mac/README.md`](server-mac/README.md).
+  (off). Its password sheet asks for the current password, or Touch ID or the Mac's login
+  password, before changing it (a program running as you on the Mac can still change it: see
+  decision 0042). Details in [`server-mac/README.md`](server-mac/README.md).
 - Clients for **Windows, macOS 12+, Android and iOS** (Flutter); server for **macOS 14+**
   on Apple silicon (menu-bar app, notarized).
 

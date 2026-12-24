@@ -46,7 +46,8 @@ there; the old `direct-server = 'Y'` text match is gone.
 `allow-auto-update`, `direct-server = Y`, `approve-mode = password`, `verification-method =
 use-permanent-password`. At each start of `--server` a held key the file sets to something else
 is put back and logged; then all of them go into the engine's overwrite settings for the life of
-the process, so neither the file nor an IPC client changes them while it runs. A missing key is
+the process, so neither the file nor an IPC client changes them while it runs. This happens in
+`start_server`, so it covers a server however it is started, not only `--server`. A missing key is
 left missing: the engine holds it anyway (and an absent rendezvous server means the built-in
 127.0.0.1). Telegram 2FA refuses to send in serverless mode.
 
@@ -57,7 +58,13 @@ switch: the first three do nothing on a Mac host or only ask the controller, and
 camera path is device forward, which keeps its own switch (decision 0009). Existing
 configurations get the new defaults from the engine itself, through its default settings: an
 absent key is now off, a key the owner set to `Y` stays on, and the app writes nothing to
-migrate. Persistent terminals go with the terminal switch.
+migrate. A persistent terminal needs the terminal switch to start or to be reattached; one
+already running keeps its shell until the engine stops.
+
+**Switches apply to sessions that start afterwards.** The engine reads the powers when a
+connection logs in (keyboard, clipboard and sound when it starts), so a session already open
+keeps what it had. The window says so: *Disconnect all* applies a change now. Pushing changes
+into open sessions would need new plumbing to every connection; not now.
 
 **Privacy mode keeps its default, on**, with a switch: the controller offers it in its
 session menu. **View only** (`access-mode = view`) works in `rdmcd`: it turns off keyboard,
@@ -79,14 +86,19 @@ makes 20 characters from 32 unambiguous letters and digits (100 bits), in four g
 shorter password set before keeps working; the app shows *Use a longer password* until it is
 changed (it remembers a digest of the stored value for passwords it set itself).
 `--set-lan-password` reads the current password and then the new one from stdin, never argv,
-and refuses a wrong current one. A forgotten password: `--set-lan-password --forgot` reads only
-the new one and asks macOS to confirm the owner (Touch ID or the login password,
-LocalAuthentication's device-owner policy, 2 minutes), and changes nothing without it.
+refuses a wrong current one, and refuses lines left over (a caller that counted a current
+password the engine doesn't have would otherwise set that text). A forgotten password:
+`--set-lan-password --forgot` reads only the new one and asks macOS to confirm the owner (Touch
+ID or the login password, LocalAuthentication's device-owner policy, 2 minutes), and changes
+nothing without it. These checks guard the command and the app, not the engine: the engine's
+IPC still takes a new password from any program of the owner's (see Consequences).
 
 **Who can connect.** *Tailscale only* writes the IP whitelist as 100.64.0.0/10 and
 fd7a:115c:a1e0::/48, so a connection from any other address is closed before the handshake
 (decision 0041); it is off by default and greyed out while the owner has a whitelist of their
-own. Whitelist entries are trimmed when parsed (upstream #16692). *Let devices on this network
+own. Before the handshake the whitelist sees the source as it came: an IPv4-mapped address
+(`::ffff:a.b.c.d`) counts as IPv4, an IPv4-compatible one (`::a.b.c.d`) does not.
+Whitelist entries are trimmed when parsed (upstream #16692). *Let devices on this network
 find this Mac* switches the discovery responder; its reply carries only the engine id, host name
 and platform, only to addresses the whitelist admits, at most 10 a second, without the
 `/dev/console` lookup. The controller groups addresses by key since 0041, so it needs nothing
@@ -94,6 +106,11 @@ more there.
 
 **Logins first.** `caffeinate -u` runs once a screen session has logged in, not per TCP
 connect, and *direct access from* is logged at most once a minute with a count.
+
+**The app reads without writing.** `--host-options` asks the running engine for its options and
+stores nothing (`ipc::get_options` would write the engine's copy over the file), so a hand edit
+isn't undone by the window's reads. The engine itself still writes its own copy at its next
+settings change, so the window says to turn the service off before editing the file.
 
 ## Options not taken
 
@@ -111,20 +128,33 @@ connect, and *direct access from* is logged at most once a minute with a count.
 
 ## Consequences
 
-- Code running as the owner can still edit the configuration file between starts or talk to the
-  engine's IPC (another package adds the IPC peer check); the held keys and the current-password
-  check close the CLI path, and the held keys survive both.
+- Code running as the owner can still set a new password without the current one through the
+  engine's IPC (`permanent-password`), read the stored hash, send options, edit the
+  configuration between starts or import one. The current-password check guards only
+  `--set-lan-password` and the app's sheet; the held keys survive all of these. The rest waits
+  for the IPC peer check in another package; the READMEs describe the sheet, not the engine.
 - `tools/mac/install-host.sh` sets a password over stdin; run again on a Mac that has one, it
   now fails (package E updates the script).
 - A settings change made through the running engine drops the held keys from the file (the
   engine's overwrite settings are never saved); nothing changes, since the engine holds them.
 - Turning *Tailscale only* on doesn't end sessions already running.
+- *Tailscale only* is a source-address test: a source in 100.64.0.0/10 that isn't Tailscale
+  (another overlay, a carrier-grade NAT) passes it, and the password is still needed.
+- Known limits of the host's lock: *Disconnect all*, turning the service off and engine
+  restarts stop the engine, so it doesn't lock (the window says so); two screen sessions that
+  close at the same moment can each see the other and both skip the lock.
+- Values equal to the new defaults (an explicit `enable-terminal = 'N'`) are dropped from the
+  file at the engine's next settings change; only a build without these defaults would turn
+  them back on.
+- The discovery limit is one budget for every sender, so one sender can use it up. Release
+  builds still log each connection at debug level (`Connection opened from`).
 - Session recording stays advisory: a controller that ignores the setting can record, and
   anyone who sees the screen can film it. Said once, under *What a controller can do*.
 - Whether the lock comes before privacy mode ends is the engine's order (another package
   syncs upstream's fix, #16729).
 - Tested: engine unit tests (`host_policy::tests`: the app's settings only, the report's
-  defaults, Tailscale only, trimmed entries, the discovery limit, the 12-character minimum); the
+  defaults, Tailscale only, trimmed entries, an IPv4-compatible source, the discovery limit, the
+  12-character minimum); the
   server app's build; the built engine on loopback with scratch homes (fresh, paq.1-style and
   hand-edited configurations, the password CLI, logins refused and allowed per switch, view
   only, Tailscale only, discovery replies and limit, an IPC write of the held keys). Results in

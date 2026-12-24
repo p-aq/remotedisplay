@@ -14,7 +14,7 @@ use hbb_common::{
         compute_permanent_password_h1, decode_permanent_password_h1_from_storage, option2bool,
         Config, DEFAULT_SETTINGS, OVERWRITE_SETTINGS,
     },
-    log,
+    log, tokio,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -166,7 +166,7 @@ pub fn cli_set_host_option(args: &[String]) {
         return;
     };
     apply();
-    let mut options = crate::ipc::get_options();
+    let mut options = running_options();
     if value.is_empty() {
         options.remove(key.as_str());
     } else {
@@ -181,7 +181,23 @@ pub fn cli_set_host_option(args: &[String]) {
 /// `rdmcd --host-options`: the settings in effect, as JSON.
 pub fn cli_host_options() {
     apply();
-    println!("{}", report(&crate::ipc::get_options()));
+    println!("{}", report(&running_options()));
+}
+
+/// The running `--server`'s options, or this user's file while the service is off. Unlike
+/// `ipc::get_options` it stores nothing: the app reads it every 30 s, and a store would write
+/// the engine's copy over the file, a hand edit included.
+#[tokio::main(flavor = "current_thread")]
+async fn running_options() -> HashMap<String, String> {
+    use crate::ipc::{connect, Data};
+    if let Ok(mut conn) = connect(1000, "").await {
+        if conn.send(&Data::Options(None)).await.is_ok() {
+            if let Ok(Some(Data::Options(Some(options)))) = conn.next_timeout(1000).await {
+                return options;
+            }
+        }
+    }
+    Config::get_options()
 }
 
 /// `rdmcd --set-lan-password [--forgot]`, everything on stdin (an argument shows in `ps` for
@@ -215,6 +231,18 @@ pub fn cli_set_lan_password(args: &[String]) {
         println!("set-lan-password failed: no password on stdin");
         return;
     };
+    // A line left over means the caller counted a current password this Mac doesn't have
+    // (or no usable one): storing the first line would set the "current" text instead.
+    if next_line().is_some_and(|line| !line.is_empty()) {
+        if forgot || Config::has_permanent_password() {
+            println!("set-lan-password failed: more lines on stdin than expected");
+        } else {
+            println!(
+                "set-lan-password failed: this Mac has no usable password; send only the new one"
+            );
+        }
+        return;
+    }
     if let Some(problem) = new_password_problem(&password) {
         println!("set-lan-password failed: {problem}");
         return;
@@ -340,8 +368,14 @@ mod tests {
 
     #[test]
     fn the_server_app_sets_only_its_own_settings() {
-        assert_eq!(host_option_value("enable-terminal", "Y").as_deref(), Some("Y"));
-        assert_eq!(host_option_value("rd-lock-after-last-session", "N").as_deref(), Some("N"));
+        assert_eq!(
+            host_option_value("enable-terminal", "Y").as_deref(),
+            Some("Y")
+        );
+        assert_eq!(
+            host_option_value("rd-lock-after-last-session", "N").as_deref(),
+            Some("N")
+        );
         assert_eq!(host_option_value("enable-terminal", "yes"), None);
         assert_eq!(
             host_option_value("whitelist", "tailscale").as_deref(),
@@ -349,9 +383,15 @@ mod tests {
         );
         assert_eq!(host_option_value("whitelist", "").as_deref(), Some(""));
         assert_eq!(host_option_value("whitelist", "0.0.0.0"), None);
-        assert_eq!(host_option_value("access-mode", "view").as_deref(), Some("view"));
+        assert_eq!(
+            host_option_value("access-mode", "view").as_deref(),
+            Some("view")
+        );
         assert_eq!(host_option_value("access-mode", "full"), None);
-        assert_eq!(host_option_value("auto-disconnect-timeout", "30").as_deref(), Some("30"));
+        assert_eq!(
+            host_option_value("auto-disconnect-timeout", "30").as_deref(),
+            Some("30")
+        );
         assert_eq!(host_option_value("auto-disconnect-timeout", "0"), None);
         for (key, value) in [
             ("custom-rendezvous-server", "example.com"),
@@ -391,14 +431,34 @@ mod tests {
     #[test]
     fn tailscale_only_admits_tailscale_addresses_only() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        for admitted in ["100.64.0.1", "100.101.102.103", "100.127.255.254", "fd7a:115c:a1e0::5"] {
-            assert!(crate::host_key::whitelist_admits(TAILSCALE_ONLY, ip(admitted)), "{admitted}");
+        for admitted in [
+            "100.64.0.1",
+            "100.101.102.103",
+            "100.127.255.254",
+            "fd7a:115c:a1e0::5",
+        ] {
+            assert!(
+                crate::host_key::whitelist_admits(TAILSCALE_ONLY, ip(admitted)),
+                "{admitted}"
+            );
         }
-        for refused in ["127.0.0.1", "192.168.1.5", "100.128.0.1", "::1", "fd7a:115c:a1e1::5"] {
-            assert!(!crate::host_key::whitelist_admits(TAILSCALE_ONLY, ip(refused)), "{refused}");
+        for refused in [
+            "127.0.0.1",
+            "192.168.1.5",
+            "100.128.0.1",
+            "::1",
+            "fd7a:115c:a1e1::5",
+        ] {
+            assert!(
+                !crate::host_key::whitelist_admits(TAILSCALE_ONLY, ip(refused)),
+                "{refused}"
+            );
         }
         assert!(crate::host_key::whitelist_admits("", ip("192.168.1.5")));
-        assert!(crate::host_key::whitelist_admits("0.0.0.0", ip("192.168.1.5")));
+        assert!(crate::host_key::whitelist_admits(
+            "0.0.0.0",
+            ip("192.168.1.5")
+        ));
     }
 
     #[test]
@@ -411,8 +471,26 @@ mod tests {
     }
 
     #[test]
+    fn an_ipv4_compatible_source_is_not_taken_for_a_tailscale_address() {
+        use crate::host_key::{source_for_whitelist, whitelist_admits};
+        let source = |s: &str| source_for_whitelist(s.parse().unwrap());
+        assert!(!whitelist_admits(
+            TAILSCALE_ONLY,
+            source("[::100.64.0.1]:40000")
+        ));
+        assert!(whitelist_admits(
+            TAILSCALE_ONLY,
+            source("[::ffff:100.64.0.1]:40000")
+        ));
+        assert!(whitelist_admits(TAILSCALE_ONLY, source("100.64.0.1:40000")));
+    }
+
+    #[test]
     fn discovery_replies_are_limited_per_second() {
-        let mut budget = ReplyBudget { window: None, used: 0 };
+        let mut budget = ReplyBudget {
+            window: None,
+            used: 0,
+        };
         let start = Instant::now();
         for _ in 0..DISCOVERY_REPLIES_PER_SECOND {
             assert!(budget.take(start));

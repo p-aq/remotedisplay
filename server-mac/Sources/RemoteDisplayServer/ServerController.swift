@@ -248,7 +248,6 @@ final class ServerController {
     direct-server = 'Y'
     direct-access-port = '21118'
     enable-check-update = 'N'
-    allow-auto-update = 'N'
     enable-lan-discovery = 'Y'
     approve-mode = 'password'
     verification-method = 'use-permanent-password'
@@ -610,9 +609,12 @@ final class ServerController {
         whitelistEntries == Set(Self.tailscaleOnly.split(separator: ",").map(String.init))
     }
     /// A whitelist the owner wrote by hand: shown, not changed by the switch.
+    /// A whitelist written by hand that limits who connects: one with "0.0.0.0" or a /0 range
+    /// admits every address, as the engine reads it, so it counts as none.
     var customWhitelist: String? {
         let entries = whitelistEntries
-        return entries.isEmpty || tailscaleOnly ? nil : (hostOptions["whitelist"] ?? "")
+        let admitsAll = entries.contains { $0 == "0.0.0.0" || $0.hasSuffix("/0") }
+        return entries.isEmpty || tailscaleOnly || admitsAll ? nil : (hostOptions["whitelist"] ?? "")
     }
     var viewOnly: Bool { hostOptions["access-mode"] == "view" }
     var autoDisconnectMinutes: Int { Int(hostOptions["auto-disconnect-timeout"] ?? "") ?? 10 }
@@ -1100,9 +1102,13 @@ final class ServerController {
                 msg = failure
             } else {
                 let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                msg = detail.isEmpty
-                    ? "The engine did not accept the password (exit status \(r.status ?? -1))."
-                    : detail.replacingOccurrences(of: "set-lan-password failed: ", with: "Could not set the password: ")
+                if detail.contains("no usable password") {
+                    msg = "This Mac has no usable password: use “Forgot it?” to set one."
+                } else {
+                    msg = detail.isEmpty
+                        ? "The engine did not accept the password (exit status \(r.status ?? -1))."
+                        : detail.replacingOccurrences(of: "set-lan-password failed: ", with: "Could not set the password: ")
+                }
             }
             DispatchQueue.main.async {
                 if ok, password.count >= Self.passwordMinimum, let storage = self.readPasswordStorage() {

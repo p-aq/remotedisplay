@@ -408,8 +408,8 @@ struct MainWindowView: View {
             Text("Who can connect")
         } footer: {
             Text(c.customWhitelist != nil
-                 ? "Only the addresses in the IP whitelist, which was written in the configuration by hand, can connect. Edit the configuration to change it."
-                 : "Tailscale only: a device can connect only through Tailscale (100.64.0.0/10 and fd7a:115c:a1e0::/48); any other address is turned away before it learns anything, and gets no reply to discovery. A session already open stays open.")
+                 ? "Only the addresses in the IP whitelist, which was written in the configuration by hand, can connect. To change it, turn the service off, then edit the configuration."
+                 : "Tailscale only: a device can connect only from Tailscale's address ranges (100.64.0.0/10 and fd7a:115c:a1e0::/48); any other address is turned away before it learns anything, and gets no reply to discovery. A session already open stays open.")
         }
     }
 
@@ -429,7 +429,7 @@ struct MainWindowView: View {
         } header: {
             Text("What a controller can do")
         } footer: {
-            Text("Remote Display MC uses the screen, keyboard and mouse, clipboard, sound, privacy mode, and camera and microphone sharing. Terminal, file transfer, tunnels and restart are off unless you turn them on; they reach this Mac with no window on its screen. Privacy mode blacks out the screen and blocks this Mac's own keyboard and mouse until the session ends. Anyone who can control the screen can still open Terminal or Finder, and anyone who sees it can record it.")
+            Text("Remote Display MC uses the screen, keyboard and mouse, clipboard, sound, privacy mode, and camera and microphone sharing. Terminal, file transfer, tunnels and restart are off unless you turn them on; they reach this Mac with no window on its screen. Privacy mode blacks out the screen and blocks this Mac's own keyboard and mouse until the session ends. Anyone who can control the screen can still open Terminal or Finder, and anyone who sees it can record it. A change applies to sessions that start afterwards; Disconnect all applies it now.")
         }
     }
 
@@ -449,7 +449,7 @@ struct MainWindowView: View {
         } header: {
             Text("Sessions")
         } footer: {
-            Text("Idle means no keyboard or mouse from the controller: a call with a shared camera but no typing counts as idle. The lock applies to sessions that could control this Mac.")
+            Text("Idle means no keyboard or mouse from the controller: a call with a shared camera but no typing counts as idle. The lock applies to sessions that could control this Mac; Disconnect all and turning the service off end sessions without locking it.")
         }
     }
 
@@ -577,8 +577,13 @@ struct MainWindowView: View {
                     .controlSize(.small)
                 if showNewPassword && !newPassword.isEmpty {
                     Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(newPassword, forType: .string)
+                        // Marked concealed for clipboard managers, and kept off Universal Clipboard.
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.prepareForNewContents(with: .currentHostOnly)
+                        let item = NSPasteboardItem()
+                        item.setString(newPassword, forType: .string)
+                        item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+                        pasteboard.writeObjects([item])
                     } label: { Image(systemName: "doc.on.doc") }
                     .buttonStyle(.plain).help("Copy")
                 }
@@ -601,6 +606,7 @@ struct MainWindowView: View {
             HStack {
                 Spacer()
                 Button("Cancel") { showPasswordSheet = false }.keyboardShortcut(.cancelAction)
+                    .disabled(saving)
                 Button("Save") { savePassword() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSavePassword)

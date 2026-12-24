@@ -417,9 +417,6 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(all(target_os = "macos", not(feature = "flutter")))]
             {
-                // remotedisplay: serverless, password-only and the powers' defaults, whatever
-                // the configuration says (decision 0042).
-                crate::host_policy::enforce_at_start();
                 // remotedisplay: the ENGINE writes its REAL permission state to a
                 // file, so the UI shows what the engine actually has
                 // (not what the app assumes based on its own identity). Source of truth.

@@ -185,6 +185,18 @@ pub fn whitelisted(ip: std::net::IpAddr) -> bool {
     whitelist_admits(&Config::get_option("whitelist"), ip)
 }
 
+/// `ip` as the whitelist sees it: an IPv4-mapped address (`::ffff:a.b.c.d`) as IPv4, any other
+/// IPv6 address as it is. Not `to_ipv4`, which would also take an IPv4-compatible source
+/// (`::a.b.c.d`), which anyone can send from, for a.b.c.d (decision 0042).
+pub fn source_for_whitelist(addr: std::net::SocketAddr) -> std::net::IpAddr {
+    match addr.ip() {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
+        ip => ip,
+    }
+}
+
 /// Whether the IP whitelist (`raw`, as stored) admits `ip`: empty or "0.0.0.0" admits every
 /// address. Entries are trimmed, so "a, b" admits b too (upstream #16692; decision 0042).
 pub fn whitelist_admits(raw: &str, ip: std::net::IpAddr) -> bool {
