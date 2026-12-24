@@ -59,7 +59,9 @@ binaries in git (`release/out/` is in .gitignore).
    take the SDK's version: the 1.0.16-paq.1 candidate's `rdmcd` asked for macOS 27.2, and
    1.0.16-paq.1 itself shipped at 15.0 for both apps (decision 0038). Below 15.0 the engine needs:
    - **Codec libraries built for 12.0.** `engine/rustdesk/res/vcpkg-triplets/arm64-osx.cmake`
-     sets it. Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
+     sets it, and maps vcpkg's folders out of their asserts and debug info
+     (`-ffile-prefix-map`, #109; `release-mac.sh` stops before the engine build on libraries
+     built without it). Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
      tool 2026-07-27), from `engine/rustdesk`:
      `$VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root=$VCPKG_ROOT/installed`.
      Nothing tells cargo that the libraries changed or moved: the crates that use them keep
@@ -86,16 +88,16 @@ binaries in git (`release/out/` is in .gitignore).
    Mach-O in it a newer one, and it checks the imports of the `rdmcd` the server bundles
    (`ENGINE_BIN` can be another binary). For a hand-built engine, export the same variable
    first: 12.0 for the library, 14.0 for `rdmcd`.
-   The two Mac apps carry no `LC_RPATH` into the Rust toolchain and, with two exceptions, no
+   The two Mac apps carry no `LC_RPATH` into the Rust toolchain and, with one exception, no
    path of the build Mac (decision 0040, #109). The engine is built without upstream's
    release `rpath` and with `--remap-path-prefix` for the checkout, `CARGO_HOME` and
-   `RUSTUP_HOME`; `client/build-sign.sh` and `server-mac/Makefile` take the debug map out of
-   the Swift and Objective-C binaries (`strip -S`). `release/check-build-paths.sh` stops the
-   build if a Mach-O in either app has an `LC_RPATH` into a Rust toolchain, or a path under
-   `/Users/<name>/`, `/Volumes/<name>/` or one of the build's folders. The exceptions, which
-   it counts instead: the codec libraries' source paths (59 in each engine binary, until the
-   libraries are rebuilt with `-ffile-prefix-map`) and `App.framework`'s Dart plugin
-   registrant (1). The APK and the IPA get none of this yet. `release-mac.sh` stops if
+   `RUSTUP_HOME`, and links codec libraries built with `-ffile-prefix-map` (above);
+   `client/build-sign.sh` and `server-mac/Makefile` take the debug map out of the Swift and
+   Objective-C binaries (`strip -S`). `release/check-build-paths.sh` stops the build if a
+   Mach-O in either app has an `LC_RPATH` into a Rust toolchain, or a path under
+   `/Users/<name>/`, `/Volumes/<name>/` or one of the build's folders (the checkout,
+   `CARGO_HOME`, `RUSTUP_HOME`, `VCPKG_ROOT`, the home folder). The exception, which it
+   counts instead: `App.framework`'s Dart plugin registrant (1). The APK and the IPA get none of this yet. `release-mac.sh` stops if
    `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` is set: either replaces
    `engine/rustdesk/.cargo/config.toml`'s rustflags, and `rdmcd` would lose the
    `__CGPreLoginApp` section the login window looks for (the script checks it too).
