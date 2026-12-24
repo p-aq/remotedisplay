@@ -15,6 +15,7 @@ Peer identified(String ip,
         String platform = 'Mac OS',
         String username = 'sam',
         String machineId = '',
+        String hostKey = '',
         bool? online}) =>
     Peer.fromJson({
       'id': ip,
@@ -22,6 +23,7 @@ Peer identified(String ip,
       'platform': platform,
       'username': username,
       'machine_id': machineId,
+      'host_key': hostKey,
       if (online != null) 'online': online ? 'true' : 'false',
     });
 
@@ -60,7 +62,7 @@ void main() {
       final m = ms.single;
       expect(m.key, 'samuels-mac-studio');
       expect(m.name, 'samuels-mac-studio');
-      expect(m.routes.map((r) => r.ip), [lan, ts]); // LAN first
+      expect(m.routes.map((r) => r.ip), [ts, lan]); // Tailscale first
       expect(m.routes.every((r) => r.identity == studio), isTrue);
       expect(m.username, 'sam');
       expect(m.platform, 'Mac OS');
@@ -80,10 +82,11 @@ void main() {
       expect(m.donorFor(m.route(lan)!), isNull); // itself does not count
     });
 
-    test('once the engine saved its identity, the route borrows the password',
+    test('an engine id alone lends nothing: it is only what the host claims',
         () {
-      // After one login through either route (the host names its Tailscale
-      // address in the login response), the Tailscale peer file carries the id.
+      // After one login through either route the host names its Tailscale
+      // address in the login response, and the Tailscale peer file carries the
+      // id. Any host can claim any id (decision 0041).
       final m = groupMachines(GroupingInput(
           discovered: discovered,
           recent: [
@@ -93,8 +96,8 @@ void main() {
           reach: reach,
           saved: {lan},
           fingerprints: {lan: salt, ts: salt})).single;
-      expect(m.route(ts)!.ownId, isTrue);
-      expect(m.donorFor(m.route(ts)!)?.ip, lan);
+      expect(m.route(ts)!.ownId, isFalse);
+      expect(m.donorFor(m.route(ts)!), isNull);
     });
 
     test('a salt seen on one address only still groups by the shared name', () {
@@ -167,7 +170,7 @@ void main() {
     ));
     expect(ms, hasLength(1));
     expect(ms.single.key, 'samuels-mac-studio');
-    expect(ms.single.routes.map((r) => r.ip), [lan, ts]);
+    expect(ms.single.routes.map((r) => r.ip), [ts, lan]);
   });
 
   test('one salt claimed by two engine ids links nothing', () {
@@ -220,7 +223,7 @@ void main() {
     )).single;
     expect(named.key, 'mac');
     expect(named.name, 'mac');
-    expect(named.routes.map((r) => r.ip), [lan, ts]);
+    expect(named.routes.map((r) => r.ip), [ts, lan]);
     expect(named.routes.every((r) => r.identity == 'fp:$salt'), isTrue);
   });
 
@@ -297,6 +300,67 @@ void main() {
     expect(rogue.identity, studio);
     expect(rogue.ownId, isFalse);
     expect(m.donorFor(rogue), isNull);
+  });
+
+  group('identity by pinned host key (decision 0041)', () {
+    const k1 = '1111 aaaa 1111 aaaa 1111 aaaa 1111 aaaa';
+    const k2 = '2222 bbbb 2222 bbbb 2222 bbbb 2222 bbbb';
+
+    test('the same key pinned on two addresses lends the saved password', () {
+      final m = groupMachines(GroupingInput(
+        discovered: [bare(ts), bare(lan)],
+        recent: [
+          identified(lan, hostname: 'samuels-mac-studio', hostKey: k1),
+          identified(ts, hostname: 'samuels-mac-studio', hostKey: k1),
+        ],
+        reach: {lan: true, ts: true},
+        saved: {lan},
+      )).single;
+      expect(m.routes.every((r) => r.identity == 'key:$k1'), isTrue);
+      expect(m.route(ts)!.ownId, isTrue);
+      expect(m.donorFor(m.route(ts)!)?.ip, lan);
+    });
+
+    test('another key never borrows, and two keys are two computers', () {
+      final ms = groupMachines(GroupingInput(
+        discovered: [bare(lan), bare('192.168.1.66')],
+        recent: [
+          identified(lan,
+              hostname: 'samuels-mac-studio', machineId: studio, hostKey: k1),
+          // Claims the same engine id, name and salt, with its own key.
+          identified('192.168.1.66',
+              hostname: 'samuels-mac-studio', machineId: studio, hostKey: k2),
+        ],
+        reach: {lan: true, '192.168.1.66': true},
+        saved: {lan},
+        fingerprints: {lan: salt, '192.168.1.66': salt},
+      ));
+      final real = ms.firstWhere((m) => m.route(lan) != null);
+      final other = ms.firstWhere((m) => m.route('192.168.1.66') != null);
+      expect(identical(real, other), isFalse);
+      expect(other.donorFor(other.route('192.168.1.66')!), isNull);
+    });
+
+    test('an address with no key yet joins by its claimed id; the engine checks',
+        () {
+      // Offered the saved password, which the engine lends only once the
+      // session through it has proved the host holds k1 (host_key.rs).
+      final m = groupMachines(GroupingInput(
+        discovered: [bare(ts), bare(lan)],
+        recent: [
+          identified(lan,
+              hostname: 'samuels-mac-studio', machineId: studio, hostKey: k1),
+          identified(ts, hostname: 'samuels-mac-studio', machineId: studio),
+        ],
+        reach: {lan: true, ts: true},
+        saved: {lan},
+      )).single;
+      expect(m.route(ts)!.identity, 'key:$k1');
+      expect(m.route(ts)!.ownId, isFalse);
+      expect(m.donorFor(m.route(ts)!)?.ip, lan);
+      // Tailscale first, and the one a plain tap picks.
+      expect(m.best.ip, ts);
+    });
   });
 
   group('movedKeys: what the user stored follows the addresses', () {

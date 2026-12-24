@@ -1203,6 +1203,11 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     VoidCallback? onSubmit,
     int? submitTimeout}) {
   dialogManager.dismissAll();
+  // remotedisplay: the host key prompts of a direct session (decision 0041).
+  if (type.startsWith('rdmc-host-key')) {
+    rdmcHostKeyDialog(sessionId, type, title, text, dialogManager);
+    return;
+  }
   if (type.contains('insecure-connection')) {
     Future<void> closeSession() async {
       await bind.sessionSetCommon(
@@ -1328,6 +1333,58 @@ void msgBox(SessionID sessionId, String type, String title, String text,
       onCancel: hasCancel == true ? cancel : null,
     ),
     tag: '$sessionId-$type-$title-$text-$link',
+  );
+}
+
+/// remotedisplay: asks whether to go on with the key a direct session's host proved it
+/// holds: at a first connection (compare it with the server app), or when it differs from
+/// the one remembered for the address. Nothing of the login has been sent yet; the engine
+/// waits for the answer (host_key::confirm). A changed key is trusted only deliberately: the
+/// button stays off until the box saying the server app shows it is ticked.
+void rdmcHostKeyDialog(SessionID sessionId, String type, String title,
+    String text, OverlayDialogManager dialogManager) {
+  final changed = type == 'rdmc-host-key-changed';
+  final checked = false.obs;
+  Future<void> answer(bool yes) async {
+    await bind.sessionSetCommon(
+        sessionId: sessionId, key: 'rdmc-host-key', value: yes ? 'Y' : 'N');
+    dialogManager.dismissAll();
+    if (!yes) closeConnection();
+  }
+
+  dialogManager.show(
+    (setState, close, context) => CustomAlertDialog(
+      title: Text(title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectableText(text, style: const TextStyle(fontSize: 15)),
+          if (changed)
+            Obx(() => CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: checked.value,
+                  onChanged: (v) => checked.value = v == true,
+                  title: const Text(
+                      'Remote Display MC Server on my Mac shows the new key'),
+                )),
+        ],
+      ),
+      actions: [
+        if (changed)
+          Obx(() => dialogButton('Trust the new key',
+              onPressed: checked.value ? () => answer(true) : null,
+              isOutline: true))
+        else
+          dialogButton('Keys match, continue',
+              onPressed: () => answer(true), isOutline: true),
+        dialogButton('Disconnect', onPressed: () => answer(false)),
+      ],
+      onSubmit: () => answer(false),
+      onCancel: () => answer(false),
+    ),
+    tag: '$sessionId-$type',
   );
 }
 

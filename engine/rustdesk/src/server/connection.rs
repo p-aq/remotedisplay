@@ -426,6 +426,9 @@ pub struct Connection {
     server_audit_file: String,
     controlled_context: Option<ControlledContext>,
     lr: LoginRequest,
+    // remotedisplay: our host key on a direct connection, which the login proof is bound to
+    // (decision 0041).
+    direct_host_key: Option<Vec<u8>>,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
@@ -554,6 +557,7 @@ impl Connection {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
+            direct,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -564,7 +568,8 @@ impl Connection {
         let salt = Config::get_effective_permanent_password_salt();
         let hash = Hash {
             salt,
-            challenge: Config::get_auto_password(6),
+            // remotedisplay: 32 random bytes, not 6 characters (decision 0041).
+            challenge: crate::host_key::new_challenge(),
             ..Default::default()
         };
         let (tx_from_cm_holder, mut rx_from_cm) = mpsc::unbounded_channel::<ipc::Data>();
@@ -641,6 +646,7 @@ impl Connection {
             server_audit_file: "".to_owned(),
             controlled_context,
             lr: Default::default(),
+            direct_host_key: direct.then(|| Config::get_key_pair().1),
             login_scope: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
@@ -2597,14 +2603,16 @@ impl Connection {
     }
 
     fn verify_h1(&self, h1: &[u8]) -> bool {
-        let mut hasher2 = Sha256::new();
-        hasher2.update(h1);
-        hasher2.update(self.hash.challenge.as_bytes());
+        let proof = crate::host_key::login_proof(
+            h1,
+            self.hash.challenge.as_bytes(),
+            self.direct_host_key.as_deref(),
+        );
         // A normal `==` on slices may short-circuit on the first mismatch, which can leak how many leading
         // bytes matched via timing. In typical remote scenarios this is difficult to exploit due to network
         // jitter, changing challenges, and login attempt throttling, but a constant-time comparison here is
         // low-cost defensive programming.
-        constant_time_eq(&hasher2.finalize()[..], &self.lr.password[..])
+        constant_time_eq(&proof[..], &self.lr.password[..])
     }
 
     fn validate_password_plain(&self, password: &str) -> bool {
@@ -4531,6 +4539,9 @@ impl Connection {
             return;
         }
 
+        if !remove && i != FAILURE_IDX_ID_WHITELIST {
+            crate::host_key::record_global_login_failure();
+        }
         let map_mutex = &LOGIN_FAILURES[i];
         if remove {
             if failure.0 != 0 {
@@ -4643,6 +4654,12 @@ impl Connection {
             return (((0, 0, 0), time), res);
         }
 
+        // remotedisplay: many addresses no longer mean many guesses (decision 0041).
+        if i != FAILURE_IDX_ID_WHITELIST && crate::host_key::global_login_blocked() {
+            log::warn!("login from {} refused: too many failed logins on this host", self.ip);
+            self.send_login_error("Too many wrong attempts").await;
+            return (((0, 0, 0), time), false);
+        }
         // IPv6 addresses are cheap to make so we check prefix/netblock as well
         if let Some((p64, p56, p48)) = self.get_ipv6_prefixes() {
             if let Some(res) = self.check_failure_ipv6_prefix(i, time, &p64, 64, 60).await {

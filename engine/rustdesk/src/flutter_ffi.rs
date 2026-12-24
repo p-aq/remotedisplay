@@ -3074,6 +3074,11 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             s.continue_insecure_connection(value == "Y");
             return;
         }
+        // remotedisplay: the answer to a host key prompt (host_key::confirm).
+        if key == crate::host_key::ANSWER_KEY {
+            s.continue_insecure_connection(value == "Y");
+            return;
+        }
     }
 }
 

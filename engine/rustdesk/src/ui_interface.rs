@@ -338,11 +338,13 @@ pub fn set_peer_option(id: String, name: String, value: String) {
     // remotedisplay: virtual option. The client groups the addresses (LAN, Tailscale) of
     // one machine; the saved password lives per address. `rd-copy-password-from = <other
     // address>` copies it so the other route connects with one tap too (same machine, same
-    // salt, so the stored hash is valid for both). Nothing is stored under this name.
+    // salt, so the stored hash is valid for both). Nothing is stored under this name. Only
+    // between addresses with the same host key pinned: a claimed id proves nothing
+    // (decision 0041).
     if name == "rd-copy-password-from" {
         if !value.is_empty() && value != id {
             let from = PeerConfig::load(&value);
-            if !from.password.is_empty() {
+            if !from.password.is_empty() && crate::host_key::may_lend(&from, &c) {
                 c.password = from.password;
                 c.store(&id);
             }
@@ -856,6 +858,9 @@ pub fn peer_to_map(id: String, p: PeerConfig) -> HashMap<&'static str, String> {
         ("hostname", p.info.hostname.clone()),
         ("platform", p.info.platform.clone()),
         ("machine_id", p.info.machine_id.clone()),
+        // remotedisplay: the fingerprint of the host key pinned for this address, the only
+        // identity the home lends a saved password by (decision 0041).
+        ("host_key", crate::host_key::pinned_fingerprint(&p.host_key)),
         (
             "alias",
             p.options.get("alias").unwrap_or(&"".to_owned()).to_owned(),

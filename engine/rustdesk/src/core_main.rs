@@ -617,6 +617,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else if args[0] == "--get-id" {
             println!("{}", crate::ipc::get_id());
             return None;
+        } else if args[0] == "--host-key-fingerprint" {
+            // remotedisplay: what the server app shows, for the owner to compare with the
+            // controller's first-connection prompt (decision 0041). Empty until the service
+            // has made the key.
+            println!("{}", crate::host_key::own_fingerprint());
+            return None;
         } else if args[0] == "--set-id" {
             if is_cli_setting_change_disabled() {
                 println!("Settings are disabled!");

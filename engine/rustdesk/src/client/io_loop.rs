@@ -253,6 +253,21 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handle_disconnected(round);
                     return;
                 }
+                // remotedisplay: a direct session goes on only with a host key the user knows
+                // (decision 0041); nothing of the login has been read or sent yet.
+                if crate::common::is_direct_ip_access(&self.handler.get_id()) {
+                    let accepted = match pk.as_deref() {
+                        Some(key) => {
+                            crate::host_key::confirm(&self.handler, &mut self.receiver, &mut peer, key)
+                                .await
+                        }
+                        None => false,
+                    };
+                    if !accepted {
+                        self.handle_disconnected(round);
+                        return;
+                    }
+                }
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
                     self.handler

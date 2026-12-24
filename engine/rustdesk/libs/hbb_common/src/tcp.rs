@@ -268,13 +268,13 @@ pub async fn new_listener<T: ToSocketAddrs>(addr: T, reuse: bool) -> ResultType<
     }
 }
 
+// remotedisplay: no SO_REUSEPORT on the direct listener, so another program can't bind the
+// port beside it and take its connections (decision 0041). SO_REUSEADDR stays: it only lets
+// a restart bind while old connections linger.
 pub async fn listen_any(port: u16) -> ResultType<TcpListener> {
     if let Ok(mut socket) = TcpSocket::new_v6() {
         #[cfg(unix)]
         {
-            // illumos has no support for SO_REUSEPORT
-            #[cfg(not(target_os = "illumos"))]
-            socket.set_reuseport(true).ok();
             socket.set_reuseaddr(true).ok();
             use std::os::unix::io::{FromRawFd, IntoRawFd};
             let raw_fd = socket.into_raw_fd();
@@ -299,11 +299,11 @@ pub async fn listen_any(port: u16) -> ResultType<TcpListener> {
             }
         }
     }
-    Ok(new_socket(
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
-        true,
-    )?
-    .listen(DEFAULT_BACKLOG)?)
+    let socket = TcpSocket::new_v4()?;
+    #[cfg(unix)]
+    socket.set_reuseaddr(true).ok();
+    socket.bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))?;
+    Ok(socket.listen(DEFAULT_BACKLOG)?)
 }
 
 impl Unpin for DynTcpStream {}

@@ -46,6 +46,7 @@ fn connection_meta(
     ConnectionMeta {
         control_permissions,
         controlled_context,
+        direct: false,
     }
 }
 
@@ -1362,6 +1363,9 @@ fn get_direct_port() -> i32 {
 }
 
 async fn direct_server(server: ServerPtr) {
+    // remotedisplay: the host key exists before the first connection, so the server app can
+    // show its fingerprint from the start (decision 0041). Only this process makes it.
+    let _ = Config::get_key_pair();
     let mut listener = None;
     let mut port = 0;
     loop {
@@ -1381,12 +1385,16 @@ async fn direct_server(server: ServerPtr) {
                 }
                 Err(err) => {
                     // to-do: pass to ui
-                    log::error!(
+                    hbb_common::throttled_log!(
+                        std::time::Duration::from_secs(600),
+                        error,
                         "Failed to start direct server on port: {}, error: {}",
                         port,
                         err
                     );
-                    loop {
+                    // remotedisplay: the port may be held by another program, which no
+                    // longer shares it: try again every few seconds, not only on a new port.
+                    for _ in 0..5 {
                         if port != get_direct_port() {
                             break;
                         }
@@ -1415,7 +1423,11 @@ async fn direct_server(server: ServerPtr) {
                             hbb_common::Stream::from(stream, local_addr),
                             addr,
                             false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                            // Direct connections don't have server-side user context.
+                            ConnectionMeta {
+                                direct: true,
+                                ..Default::default()
+                            },
                         )
                         .await
                     );
