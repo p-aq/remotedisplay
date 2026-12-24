@@ -1,6 +1,7 @@
 # 0040. The Mac release binaries carry no path of the build Mac and no rpath into its Rust toolchain
 
-- **Status:** Proposed, 2026-12-22, for 1.0.16-paq.2 (issue #109).
+- **Status:** Proposed, 2026-12-22, for 1.0.16-paq.2 (issue #109); the codec libraries
+  2026-12-23.
 - **Original design:** Outside the spec. Leaves out upstream RustDesk's release `rpath` in
   the Mac release build only; `engine/rustdesk/Cargo.toml` keeps `rpath = true`.
 
@@ -50,6 +51,17 @@ images under `/Volumes/`).
   `client/build-sign.sh` on every Mach-O in the controller that has STABS,
   `server-mac/Makefile` on the server's executable. It takes out only the STABS: the symbols
   stay, for crash reports, and Xcode has already made its dSYMs from the debug map.
+- **Codec libraries without vcpkg's folders.** The overlay triplet
+  `engine/rustdesk/res/vcpkg-triplets/arm64-osx.cmake` sets `VCPKG_C_FLAGS` and
+  `VCPKG_CXX_FLAGS` to `-ffile-prefix-map=<vcpkg root>=/vcpkg` (and the same for its real path
+  if that differs), from vcpkg's own `VCPKG_ROOT_DIR`, so no path is written into the repo.
+  clang then writes `/vcpkg/buildtrees/…` for `__FILE__` in the asserts and in the debug
+  libraries' debug info. vcpkg's toolchain gives the flags to the CMake ports (aom,
+  libjpeg-turbo, libyuv, opus) and the ffmpeg port passes them to its configure in `CFLAGS`.
+  The libvpx overlay port gave its configure none of the triplet's flags on macOS; it now
+  exports them as `CFLAGS` and `CXXFLAGS`, not `--extra-cflags`, which libvpx would write
+  into the configure line it builds into the library. The iOS and Android triplets are
+  unchanged.
 - **A release check, `release/check-build-paths.sh`.** It runs on both engine binaries as
   soon as they're built and on every Mach-O in both apps before notarizing, and stops the
   build on an LC_RPATH with `rustlib` in it, or on any path under `/Users/<name>/` or
@@ -59,21 +71,24 @@ images under `/Volumes/`).
   covers what the fixes above don't name: the pub cache, the Flutter SDK, an Xcode on
   another drive. Paths packed next to each other are cut apart first, so one that is let
   through can't carry the next.
-- **Two things stay, and the check counts them in its output instead of failing:** the codec
-  libraries' paths (any path with `/buildtrees/<port>/` for one of the six codec ports), and
-  the registrant's URI in `App.framework`, exactly. Taking the first out means rebuilding the
-  codec libraries; the owner decides when (#109).
+- **One thing stays, and the check counts it in its output instead of failing:** the
+  registrant's URI in `App.framework`, exactly. (Until 2026-12-23 the codec libraries' paths
+  were let through too; the owner chose to rebuild the libraries before paq.2.)
 
 ## Consequences
 
-- **The rpath is gone and so are nearly all the paths**, but not every one: until the codec
-  libraries are rebuilt, both engine binaries still name the vcpkg folder they were built in
-  (59 each), and `App.framework` names the checkout once. Both show the drive and the
-  workspace folder.
-- **The codec libraries' paths** would go with `-ffile-prefix-map=<vcpkg>/buildtrees=/vcpkg`
-  in the overlay triplet (`VCPKG_C_FLAGS`, `VCPKG_CXX_FLAGS`) and a rebuild of the six
-  libraries in the shared `toolchains/vcpkg`, which other checkouts link; then the check
-  would cover the vcpkg folder too.
+- **The rpath is gone and so are the paths, but one:** `App.framework` names the checkout
+  once, which shows the drive and the workspace folder.
+- **The codec libraries must be rebuilt on every Mac that builds a release.** cargo doesn't
+  notice, and nothing else does: libraries built before the triplet change keep the paths,
+  and the check stops the release on them, saying to rebuild them (`release/README.md`). The
+  build Mac's shared `toolchains/vcpkg` was rebuilt 2026-12-23; the libraries from before are
+  set aside outside the repository with the way back.
+- **What the libraries still name, unlinked:** ffmpeg's and libvpx's configure lines, which
+  they keep as strings for `avcodec_configuration()` and its kin and for
+  `vpx_codec_build_config()`: the `--prefix` in vcpkg's `packages` folder, the `pkg-config`
+  path, a `-L` into `installed`. The engine calls none of them, so the linker leaves them out;
+  if it ever does, the check stops the release.
 - **The registrant's URI** has no option in Flutter 3.24's macOS build: it passes no
   file-system root to the Dart compiler (only `flutter run`, `attach` and `build bundle`
   take `--filesystem-root`). Building from a folder whose name says nothing, or a patched
@@ -82,15 +97,19 @@ images under `/Volumes/`).
   with cargo in its own script (`release/release-windows.ps1`, `tools/build-ios.sh`,
   `tools/build-android.sh`), so the same remap would apply there, with a check on what each
   packages; the iOS pods have the same debug map question, and a Windows DLL may also record
-  the path of its PDB.
+  the path of its PDB. Their codec libraries would need the triplet's two lines too: the
+  four Android overlay triplets in `engine/rustdesk/res/vcpkg-triplets`, and an overlay for
+  vcpkg's own `arm64-ios`, which iOS uses; libvpx's port passes the triplet's flags to its
+  configure only on macOS.
 - **Builds by hand** (`tools/README.md`, `server-mac/README.md`) keep upstream's rpath and
   the paths; only `release-mac.sh` builds what ships.
 
 ## As built
 
-Checked 2026-12-22 with a whole `release-mac.sh --skip-android --skip-ios --skip-notarize`
-run, signed ad hoc (no team, so without the camera extension, which paq.1 showed has no
-paths), against paq.1's apps as shipped:
+Checked 2026-12-22, before the codec libraries were rebuilt (2026-12-23 is below), with a
+whole `release-mac.sh --skip-android --skip-ios --skip-notarize` run, signed ad hoc (no
+team, so without the camera extension, which paq.1 showed has no paths), against paq.1's
+apps as shipped:
 
 - **Paths:** the build Mac's path prefix occurs 60 times in the controller (1,737 in
   paq.1): 59 in the library, the codec libraries' (opus 57, ffmpeg 2), and the registrant's 1
@@ -119,3 +138,31 @@ paths), against paq.1's apps as shipped:
   for the engine, `engine/rustdesk/flutter/lib/generated_bridge.dart` and
   `generated_bridge.freezed.dart` for the controller (`tools/README.md` has the codegen
   command). Without them the engine and then the controller stop at compile time.
+
+### The codec libraries, 2026-12-23
+
+The six libraries rebuilt in the build Mac's shared vcpkg tree with the triplet's
+`-ffile-prefix-map`, then the same `release-mac.sh` run:
+
+- **The libraries:** the same ports and versions (aom 3.14.1, ffmpeg 7.1.1, libjpeg-turbo
+  3.2.0, libvpx 1.15.2, libyuv 1857, opus 1.5.2); their vcpkg ABI records differ from the old
+  ones only in the triplet's hash, the helper ports' and libvpx's port file; the same
+  compiler. All 20 (release and debug) say `minos 12.0`. No path of the build Mac is
+  compiled into any of them: the release libraries had 68 (opus 63, libavcodec 5), the debug
+  ones 21 to 898 each, all now `/vcpkg/buildtrees/…`. The flag is in every port's compile
+  lines (`build.ninja` of the CMake ports and pkgconf, ffmpeg's `cflags.rsp`, libvpx's
+  `libs-*.mk`) and in none of the configure lines the libraries keep. libvpx's objects say
+  SDK 27.3, the others 27.2: libvpx's configure asks `xcrun`, which follows `DEVELOPER_DIR`,
+  and CMake takes the Command Line Tools' SDK; it changes no minimum.
+- **Paths:** the build Mac's path prefix occurs once in the controller (60 before the
+  rebuild, 1,737 in paq.1), the registrant's in `App.framework`, and nowhere in the server
+  (59, 1,038). The engine's codec asserts read `/vcpkg/buildtrees/opus/…` (57) and
+  `/vcpkg/buildtrees/ffmpeg/…` (2) in each engine binary; neither links a configure line.
+- **The rest as before:** no LC_RPATH in either engine binary, install name
+  `@rpath/liblibrustdesk.dylib`, `__CGPreLoginApp` in both, `vtool` 12.0 and 14.0,
+  `check-macos-imports.sh` passes (937 and 986 strong imports), no STABS in the 24 Mach-O
+  files, and the controller starts and maps its library from its bundle.
+- **The check:** both apps pass with only the registrant counted. It now fails paq.1's
+  engine binaries on their codec paths too, with the hint to rebuild the libraries, and test
+  binaries with a codec path in the old vcpkg folder, in today's `VCPKG_ROOT`, or in a
+  `VCPKG_ROOT` outside `/Users` and `/Volumes`; it passes one with a `/vcpkg/…` path.

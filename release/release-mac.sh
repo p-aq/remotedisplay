@@ -155,6 +155,8 @@ fi
 #      target.'cfg(target_os="macos")' rustflags. RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS would
 #      replace those and drop the __CGPreLoginApp section rdmcd needs at the login window
 #      (checked below). Cargo splits the variable at spaces, so no path may have one.
+#    - The codec libraries come without vcpkg's folders in their asserts: the overlay triplet
+#      builds them with -ffile-prefix-map. Libraries built before it fail the check below.
 #    What stays, by choice, is in release/check-build-paths.sh.
 if [ -n "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}" ]; then   # set at all, even empty, cargo uses it
   echo "ERROR: unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS: they replace engine/rustdesk/.cargo/config.toml's rustflags and the remap"; exit 1
