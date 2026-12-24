@@ -86,21 +86,26 @@ pub(super) fn start_listening() -> ResultType<()> {
                             if p.id == id {
                                 continue;
                             }
-                            if let Some(self_addr) = get_ipaddr_by_peer(&addr) {
+                            // remotedisplay: whitelisted senders only, ten replies a second
+                            // (decision 0042).
+                            if !crate::host_policy::may_answer_discovery(addr.ip()) {
+                                continue;
+                            }
+                            if get_ipaddr_by_peer(&addr).is_some() {
                                 let mut msg_out = Message::new();
                                 let mut hostname = crate::whoami_hostname();
                                 // The default hostname is "localhost" which is a bit confusing
                                 if hostname == "localhost" {
                                     hostname = "unknown".to_owned();
                                 }
+                                // remotedisplay: before any login, no account name, MAC address
+                                // or Tailscale addresses (#110, decision 0042); the login
+                                // response gives a logged-in controller the addresses.
                                 let peer = PeerDiscovery {
                                     cmd: "pong".to_owned(),
-                                    mac: get_mac(&self_addr),
                                     id,
                                     hostname,
-                                    username: crate::platform::get_active_username(),
                                     platform: whoami::platform().to_string(),
-                                    misc: advertised_addrs(&self_addr),
                                     ..Default::default()
                                 };
                                 msg_out.set_peer_discovery(peer);
@@ -484,23 +489,10 @@ fn is_tailscale_ip(u: u32) -> bool {
     (u & 0xFFC0_0000) == 0x6440_0000
 }
 
-/// remotedisplay: what a host tells clients about its other addresses in the discovery
-/// reply's `misc` field: `{"addrs":["100.64.0.2"]}`. Only the Tailscale (CGNAT) addresses,
-/// other than the one the reply leaves from: a client that saw the Mac on the LAN then knows
-/// how to reach it from anywhere, without typing the address by hand.
-fn advertised_addrs(self_addr: &IpAddr) -> String {
-    let addrs = host_tailscale_addrs(Some(*self_addr));
-    if addrs.is_empty() {
-        String::new()
-    } else {
-        serde_json::json!({ "addrs": addrs }).to_string()
-    }
-}
-
 /// remotedisplay: this host's own Tailscale (CGNAT) addresses, other than `except` (the
-/// address a client is already talking to), deduplicated. The set a discovery reply
-/// advertises in `misc`, and, since 1.0.15, the login response in its `addrs` (see
-/// server/connection.rs): a client that reached the host one way learns the other.
+/// address a client is already talking to), deduplicated. The set the login response gives
+/// in its `addrs` since 1.0.15 (see server/connection.rs): a client that reached the host one
+/// way learns the other. Discovery replies no longer carry them (decision 0042).
 pub(crate) fn host_tailscale_addrs(except: Option<IpAddr>) -> Vec<String> {
     pick_tailscale_addrs(local_ipv4_networks().into_iter().map(|(ip, _)| ip), except)
 }
@@ -553,8 +545,9 @@ pub(crate) fn login_addrs(platform_additions: &str, this_id: &str) -> Vec<String
     out
 }
 
-/// The addresses of an `advertised_addrs` payload, Tailscale ones only (anything else, or
-/// junk, is ignored: the field is free-form).
+/// The addresses in a discovery reply's `misc` (`{"addrs":[…]}`, which hosts before
+/// 1.0.16-paq.2 sent), Tailscale ones only (anything else, or junk, is ignored: the field is
+/// free-form).
 fn parse_advertised_addrs(misc: &str) -> Vec<String> {
     let mut out = Vec::new();
     if misc.is_empty() {

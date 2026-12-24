@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
 import ServiceManagement
@@ -35,6 +36,27 @@ final class ServerController {
     var sessionNames: [String: String] = [:]
     /// Whether a permanent password is set (RemoteDisplayMC.toml → password not empty).
     var passwordSet = false
+    /// The stored password isn't one this app set with the 12-character minimum (decision
+    /// 0042): set before 1.0.16-paq.2, or by another route. It keeps working; the window
+    /// suggests a longer one.
+    var passwordNeedsUpgrade = false
+    static let passwordMinimum = 12
+    private static let strongPasswordKey = "strongPasswordStorage"
+    /// The engine's settings in effect, from `rdmcd --host-options` (decision 0042): the
+    /// switches and powers as "Y" or "N", the IP whitelist, the access mode and the held
+    /// security keys. Empty until first read.
+    var hostOptions: [String: String] = [:]
+    /// What the owner just chose, shown until the engine's report agrees, like
+    /// `pendingDeviceForward`.
+    private var pendingHostOptions: [String: (value: String, until: Date)] = [:]
+    @ObservationIgnored private var hostOptionsReadAt: Date?
+    @ObservationIgnored private var hostOptionsConfigDate: Date?
+    @ObservationIgnored private var hostOptionsReading = false
+    /// What the "Tailscale only" switch writes into the IP whitelist.
+    static let tailscaleOnly = "100.64.0.0/10,fd7a:115c:a1e0::/48"
+    /// One setting change at a time: each `rdmcd --set-…` reads the engine's whole option
+    /// set and writes it back, so two at once could undo each other.
+    @ObservationIgnored private let settingsQueue = DispatchQueue(label: "io.github.p-aq.rdmc.server.settings")
     /// The owner's switch for camera and microphone forwarding, as the engine reports it
     /// in rdmc-perms.json (decision 0009). Off by default.
     var deviceForwardOn = false
@@ -211,6 +233,8 @@ final class ServerController {
     private var mainConfigPath: String { configDir + "/RemoteDisplayMC.toml" }
     private var guiDomain: String { "gui/\(getuid())" }
 
+    /// A fresh install's configuration. An existing file is left alone: the engine puts the
+    /// security keys back at every start and keeps the owner's (decision 0042).
     private let serverlessConfig = """
     rendezvous_server = '127.0.0.1'
     nat_type = 0
@@ -364,7 +388,11 @@ final class ServerController {
         lanIP = NetworkInfo.primaryLAN()
         tailscaleIP = NetworkInfo.tailscale()
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        passwordSet = readPasswordSet()
+        let storage = readPasswordStorage()
+        passwordSet = !(storage ?? "").isEmpty
+        passwordNeedsUpgrade = passwordSet
+            && UserDefaults.standard.string(forKey: Self.strongPasswordKey) != Self.digest(storage ?? "")
+        readHostOptionsIfDue()
         sessions = serviceRunning ? readSessions() : []
         // Like the forwarding file: a file left behind by a stopped engine names no one.
         sessionNames = serviceRunning ? readSessionNames() : [:]
@@ -516,17 +544,143 @@ final class ServerController {
         return "[\(String(cString: text))]\(port)"
     }
 
-    /// `password = '...'` non-empty in RemoteDisplayMC.toml (the engine stores it encrypted).
-    private func readPasswordSet() -> Bool {
-        guard let s = try? String(contentsOfFile: mainConfigPath, encoding: .utf8) else { return false }
+    /// `password = '...'` in RemoteDisplayMC.toml (the engine stores it hashed and encrypted);
+    /// nil without the file or the line.
+    private func readPasswordStorage() -> String? {
+        guard let s = try? String(contentsOfFile: mainConfigPath, encoding: .utf8) else { return nil }
         for line in s.split(separator: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("password = ") {
-                let v = t.dropFirst("password = ".count).trimmingCharacters(in: CharacterSet(charactersIn: "'\" "))
-                return !v.isEmpty
+                return t.dropFirst("password = ".count).trimmingCharacters(in: CharacterSet(charactersIn: "'\" "))
             }
         }
-        return false
+        return nil
+    }
+
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Host settings (decision 0042)
+
+    /// Every 30 s, and as soon as the engine's configuration file changes: the engine
+    /// rewrites it whenever a setting changes, whoever changed it.
+    private func readHostOptionsIfDue(force: Bool = false) {
+        guard engineProblem == nil, !hostOptionsReading else { return }
+        let modified = (try? FileManager.default.attributesOfItem(atPath: configPath))?[.modificationDate] as? Date
+        let due = force || hostOptionsReadAt.map { Date().timeIntervalSince($0) > 30 } ?? true
+            || modified != hostOptionsConfigDate
+        guard due else { return }
+        hostOptionsReading = true
+        hostOptionsReadAt = Date()
+        hostOptionsConfigDate = modified
+        let path = enginePath
+        DispatchQueue.global(qos: .utility).async {
+            let out = Self.runProcess(path, ["--host-options"], timeout: 5).output
+            let parsed = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: String]
+            DispatchQueue.main.async {
+                self.hostOptionsReading = false
+                guard let parsed else { return }
+                self.whenMenuClosed { self.applyHostOptions(parsed) }
+            }
+        }
+    }
+
+    private func applyHostOptions(_ read: [String: String]) {
+        var options = read
+        for (key, pending) in pendingHostOptions {
+            if read[key] == pending.value || Date() >= pending.until {
+                pendingHostOptions[key] = nil
+            } else {
+                options[key] = pending.value
+            }
+        }
+        if options != hostOptions { hostOptions = options }
+    }
+
+    /// A switch is on ("Y" in the engine's report).
+    func hostSwitch(_ key: String) -> Bool { hostOptions[key] == "Y" }
+
+    /// The IP whitelist's entries, trimmed as the engine reads them.
+    private var whitelistEntries: Set<String> {
+        Set((hostOptions["whitelist"] ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+    var tailscaleOnly: Bool {
+        whitelistEntries == Set(Self.tailscaleOnly.split(separator: ",").map(String.init))
+    }
+    /// A whitelist the owner wrote by hand: shown, not changed by the switch.
+    var customWhitelist: String? {
+        let entries = whitelistEntries
+        return entries.isEmpty || tailscaleOnly ? nil : (hostOptions["whitelist"] ?? "")
+    }
+    var viewOnly: Bool { hostOptions["access-mode"] == "view" }
+    var autoDisconnectMinutes: Int { Int(hostOptions["auto-disconnect-timeout"] ?? "") ?? 10 }
+
+    /// The held security keys as the engine reports them: what the Settings window says
+    /// about logins, instead of fixed text.
+    var loginSummary: (text: String, ok: Bool)? {
+        guard !hostOptions.isEmpty else { return nil }
+        var problems: [String] = []
+        if hostOptions["approve-mode"] != "password" || hostOptions["verification-method"] != "use-permanent-password" {
+            problems.append("logins aren't password-only")
+        }
+        let rendezvous = hostOptions["custom-rendezvous-server"] ?? ""
+        if !["", "127.0.0.1"].contains(rendezvous) || !(hostOptions["relay-server"] ?? "").isEmpty
+            || !(hostOptions["api-server"] ?? "").isEmpty {
+            problems.append("an outside server is configured")
+        }
+        if !problems.isEmpty {
+            let text = problems.joined(separator: "; ")
+            return (text.prefix(1).uppercased() + text.dropFirst(), false)
+        }
+        let who = tailscaleOnly ? "Tailscale only" : customWhitelist != nil ? "listed addresses only" : "any address"
+        return ("Permanent password · no server · \(who)", true)
+    }
+
+    /// One of the server app's settings, through `rdmcd --set-host-option` (the running engine
+    /// over IPC, or its file while the service is off). `shown` is the value the engine will
+    /// report, kept on screen until it does.
+    func setHostOption(_ key: String, _ value: String, shown: String? = nil) {
+        if let problem = engineProblem {
+            lastError = problem
+            return
+        }
+        let display = shown ?? value
+        pendingHostOptions[key] = (display, Date().addingTimeInterval(10))
+        hostOptions[key] = display
+        let path = enginePath
+        settingsQueue.async {
+            let r = Self.runProcess(path, ["--set-host-option", key, value], timeout: 15, mergeStderr: true)
+            DispatchQueue.main.async {
+                if r.output.contains("Done!") {
+                    self.lastError = nil
+                } else {
+                    self.pendingHostOptions[key] = nil
+                    let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.lastError = r.failure ?? (detail.isEmpty ? "Could not change the setting." : detail)
+                }
+                self.readHostOptionsIfDue(force: true)
+            }
+        }
+    }
+
+    func setHostSwitch(_ key: String, _ on: Bool) { setHostOption(key, on ? "Y" : "N") }
+
+    func setTailscaleOnly(_ on: Bool) {
+        setHostOption("whitelist", on ? "tailscale" : "", shown: on ? Self.tailscaleOnly : "")
+    }
+
+    func setViewOnly(_ on: Bool) { setHostOption("access-mode", on ? "view" : "") }
+
+    /// Auto-disconnect: nil turns it off, otherwise after that many idle minutes.
+    func setAutoDisconnect(minutes: Int?) {
+        if let minutes {
+            setHostOption("auto-disconnect-timeout", String(minutes))
+            setHostOption("allow-auto-disconnect", "Y")
+        } else {
+            setHostOption("allow-auto-disconnect", "N")
+        }
     }
 
     /// Permissions as seen by a fresh engine process (`--check-perms`).
@@ -778,10 +932,13 @@ final class ServerController {
         try? plist.write(toFile: agentPlistPath, atomically: true, encoding: .utf8)
     }
 
+    /// Only a missing or empty file gets the template. Rewriting a file that didn't match a
+    /// fixed text dropped the owner's whitelist and switches; the engine now puts the
+    /// security keys back itself, with its own TOML parser, at every start (decision 0042).
     private func ensureConfig() {
         try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
         let current = (try? String(contentsOfFile: configPath, encoding: .utf8)) ?? ""
-        if !current.contains("direct-server = 'Y'") {
+        if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try? serverlessConfig.write(toFile: configPath, atomically: true, encoding: .utf8)
         }
     }
@@ -915,7 +1072,11 @@ final class ServerController {
     /// Sets the permanent password. `--set-lan-password` talks IPC to the running
     /// engine, so it requires the service to be on. Never leaves the UI hanging:
     /// fails with a clear message if the engine doesn't start or doesn't respond.
-    func changePassword(_ password: String, completion: @escaping (Bool, String) -> Void) {
+    /// While one is set the engine wants the current one too, or, with `forgot`, macOS's own
+    /// check of the Mac's owner (Touch ID or the login password), which waits up to 2 minutes
+    /// for an answer (decision 0042).
+    func changePassword(current: String?, new password: String, forgot: Bool = false,
+                        completion: @escaping (Bool, String) -> Void) {
         if let problem = engineProblem {
             completion(false, problem)
             return
@@ -925,9 +1086,12 @@ final class ServerController {
             return
         }
         let path = enginePath
+        let args = forgot ? ["--set-lan-password", "--forgot"] : ["--set-lan-password"]
+        let input = (forgot ? [] : current.map { [$0] } ?? []) + [password]
         DispatchQueue.global().async {
             // Over stdin, not argv: an argument is visible to every user in `ps`.
-            let r = Self.runProcess(path, ["--set-lan-password"], timeout: 15, mergeStderr: true, stdin: password + "\n")
+            let r = Self.runProcess(path, args, timeout: forgot ? 140 : 15, mergeStderr: true,
+                                    stdin: input.map { $0 + "\n" }.joined())
             let ok = r.output.contains("Done!")
             let msg: String
             if ok {
@@ -941,6 +1105,9 @@ final class ServerController {
                     : detail.replacingOccurrences(of: "set-lan-password failed: ", with: "Could not set the password: ")
             }
             DispatchQueue.main.async {
+                if ok, password.count >= Self.passwordMinimum, let storage = self.readPasswordStorage() {
+                    UserDefaults.standard.set(Self.digest(storage), forKey: Self.strongPasswordKey)
+                }
                 self.refresh()
                 completion(ok, msg)
             }
@@ -964,7 +1131,7 @@ final class ServerController {
         pendingDeviceForward = (on, Date().addingTimeInterval(10))
         deviceForwardOn = on
         let path = enginePath
-        DispatchQueue.global().async {
+        settingsQueue.async {
             let r = Self.runProcess(path, ["--set-device-forward", on ? "on" : "off"], timeout: 15, mergeStderr: true)
             DispatchQueue.main.async {
                 if !r.output.contains("Done!") {

@@ -1466,6 +1466,7 @@ impl Connection {
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
         let whitelist: Vec<String> = Config::get_option("whitelist")
             .split(",")
+            .map(|x| x.trim())
             .filter(|x| !x.is_empty())
             .map(|x| x.to_owned())
             .collect();
@@ -1974,6 +1975,11 @@ impl Connection {
         } else {
             (0, AuthConnType::Remote)
         };
+        // remotedisplay: the display wakes once a session has logged in, not at every TCP
+        // connection (decision 0042).
+        if auth_conn_type == AuthConnType::Remote {
+            crate::host_policy::wake_display();
+        }
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
@@ -2789,6 +2795,13 @@ impl Connection {
             } else if access_mode == "view" {
                 return false;
             }
+        }
+        // remotedisplay: the host build honours access-mode = 'view' as well; 'full' would turn
+        // on every power the owner switched off, so it stays ignored there (decision 0042).
+        #[cfg(not(feature = "flutter"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if Config::get_option(keys::OPTION_ACCESS_MODE) == "view" {
+            return false;
         }
         config::option2bool(
             enable_prefix_option,
@@ -5490,8 +5503,9 @@ impl Connection {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
-        if lock
-            && self.lock_after_session_end
+        // remotedisplay: or the host's own switch, as the last session ends (decision 0042).
+        if (lock && self.lock_after_session_end
+            || crate::host_policy::lock_after_last_session(self.inner.id()))
             && self.keyboard
             && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
         {

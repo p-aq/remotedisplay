@@ -34,9 +34,27 @@ all the configuration and status:
   controller's name with the address under it once it has logged in
   (`rdmc-sessions.json`; a peer still at the password shows only its address) +
   *Disconnect all* (restarts the engine).
-- **Settings**: Open at Login, password (Set…/Change…), access mode, *Let controllers share their
-  camera and microphone* (off by default; `rdmcd --set-device-forward on|off` over IPC,
-  state read back from `rdmc-perms.json`'s `device_forward`). Forwarding itself comes with
+- **Who can connect** (decision 0042): *Permanent password* (Set…/Change…, see the password
+  sheet below); *Tailscale only* (off by default: writes the IP whitelist as 100.64.0.0/10 and
+  fd7a:115c:a1e0::/48, so connections from any other address are closed before the handshake;
+  greyed out while the configuration has a whitelist of the owner's own, shown on the next row);
+  *Let devices on this network find this Mac* (on: discovery replies carry only the engine id,
+  host name and platform, to addresses the whitelist admits, at most 10 a second); *Logins*, the
+  login rules the engine has in effect (permanent password, no server, which addresses).
+- **What a controller can do**: *View only* (off), *Privacy mode* (on: the controller offers
+  it), *Let controllers share their camera and microphone* (off by default;
+  `rdmcd --set-device-forward on|off` over IPC, state read back from `rdmc-perms.json`'s
+  `device_forward`), *Terminal*, *File transfer*, *TCP tunnels*, *Restart this Mac* (all off:
+  the controller never offers them, and they reach the Mac with no window on its screen). Block
+  input, the remote printer, session recording and viewing the Mac's camera are off with no
+  switch. Session recording is only advisory: the host asks the controller not to record, and a
+  controller that ignores it, or anyone filming the screen, still can.
+- **Sessions**: *Lock this Mac when the last session ends* (on: the host locks the Mac when the
+  last session that could control it closes, whatever the controller asked), *Keep this Mac
+  awake during a session* (on), *Disconnect an idle session* (Never by default; 10, 30, 60 or
+  120 minutes without keyboard or mouse from the controller, so a camera call without typing
+  counts as idle).
+- **Settings**: Open at Login. Forwarding itself comes with
   the camera & audio forwarding spec's Phases 1 and 2. *Remove Camera and Microphone* shows while
   Remote Display Camera is installed or waiting for approval, or Remote Display Microphone is
   installed, and, once confirmed, removes whichever is there; the microphone with an admin prompt.
@@ -64,8 +82,13 @@ again at the next login, and the app starts it when reopened.
    again after a Deny, so a second *Grant…* tap opens the Settings panel directly.
 3. **Grant… Accessibility**: same two-step behaviour; the dialog's *Open System Settings* lands
    on *Accessibility*; toggle + admin password. No restart needed.
-4. **Set… Permanent password** (min. 6 characters) → `rdmcd --set-lan-password` over IPC; the
-   password travels on the engine's stdin, never as an argument (arguments are visible in `ps`).
+4. **Set… Permanent password** (12 characters or more; *Generate* makes a random 20-character
+   one, *Copy* puts it on the clipboard) → `rdmcd --set-lan-password` over IPC; the passwords
+   travel on the engine's stdin, never as arguments (arguments are visible in `ps`). *Change…*
+   asks for the current password first, and the engine checks it. *Forgot it?* sends only the new
+   one with `--forgot`, and macOS asks for Touch ID or the login password before the engine
+   changes it. A password shorter than 12 characters set before keeps working; the window says
+   to change it.
 5. First client connection: macOS 26 shows *"rdmcd is requesting to bypass the
    system private window picker and directly access your screen and audio"* → **Allow**. This is
    Apple's periodic screen-capture reminder for apps without a picker; it can come back
@@ -78,6 +101,14 @@ Codec: in serverless/LAN mode the engine (patch 06, `scrap/codec.rs`) picks **VP
 client is on *Auto*; AV1 only if the client asks for it explicitly. (`av1-test` doesn't help
 here: it's a capability probe that the engine rewrites to `'Y'`.) Verified on a VM: with AV1 at 4K the
 4-vCPU client never received the first frame (endless "Connecting…").
+
+Settings and the engine (decision 0042): the app changes settings only through
+`rdmcd --set-host-option KEY VALUE`, which accepts the window's settings and refuses any other
+key, and reads what is in effect with `rdmcd --host-options` (JSON, defaults included) every
+30 s and whenever the options file changes. It writes the configuration template only when the
+file is missing or empty, so keys the owner set by hand stay. At each start the engine puts back,
+and then holds, the keys that keep it serverless and password-only (no rendezvous, relay or API
+server, password approval, permanent password only), logging any it had to change.
 
 Robustness: the app remembers whether the user wants the service active (`serviceDesired`) and, if the
 engine isn't running (it died, or never started), relaunches it every ≥10 s; the engine without a root

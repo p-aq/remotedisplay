@@ -182,18 +182,23 @@ pub fn under_global_cap(ip: &str) -> bool {
 /// connection asks before the handshake, so an address left out gets nothing, not even the
 /// host key or engine id.
 pub fn whitelisted(ip: std::net::IpAddr) -> bool {
+    whitelist_admits(&Config::get_option("whitelist"), ip)
+}
+
+/// Whether the IP whitelist (`raw`, as stored) admits `ip`: empty or "0.0.0.0" admits every
+/// address. Entries are trimmed, so "a, b" admits b too (upstream #16692; decision 0042).
+pub fn whitelist_admits(raw: &str, ip: std::net::IpAddr) -> bool {
     use cidr_utils::cidr::IpCidr;
-    use std::str::FromStr;
-    let whitelist: Vec<String> = Config::get_option("whitelist")
+    let entries: Vec<&str> = raw
         .split(',')
+        .map(str::trim)
         .filter(|x| !x.is_empty())
-        .map(|x| x.to_owned())
         .collect();
-    whitelist.is_empty()
-        || whitelist.iter().any(|x| x == "0.0.0.0")
-        || whitelist
+    entries.is_empty()
+        || entries.contains(&"0.0.0.0")
+        || entries
             .iter()
-            .any(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(ip)))
+            .any(|x| IpCidr::from_str(x).map_or(false, |cidr| cidr.contains(ip)))
 }
 
 pub fn record_global_login_failure() {

@@ -47,7 +47,8 @@ themselves are the Mac's business (add virtual ones with
   display on the Mac with SimpleDisplay or macOS itself; Remote Display MC shows it like any
   other display and never changes the Mac's configuration.
 - **Finds your Mac, at home and away.** Computers on your LAN show up by themselves, and
-  the Mac tells clients its Tailscale address, so it stays reachable from other networks.
+  once a client has logged in, the Mac tells it its Tailscale address, so it stays reachable
+  from other networks.
   Pick the network per computer; passwords are remembered per address.
 - **iPad with an external monitor.** Put one of the Mac's displays on the connected
   monitor and keep another on the iPad. Trackpad-style touch input.
@@ -55,6 +56,12 @@ themselves are the Mac's business (add virtual ones with
   (Tailscale works well), with a password you set. With no server to vouch for the Mac, the
   client remembers its key the first time, once you have compared it with the one the server
   shows, and refuses a changed one. Nothing leaves your network.
+- **The Mac's owner decides what a client can do.** Screen, keyboard and mouse, clipboard,
+  sound and privacy mode are on; terminal, file transfer, TCP tunnels and restarting the Mac
+  are off unless turned on in the server's window, which also has *View only*, *Tailscale
+  only*, LAN discovery, locking the Mac when the last session ends (on) and an idle disconnect
+  (off). Changing the password needs the current one, or Touch ID or the Mac's login password.
+  Details in [`server-mac/README.md`](server-mac/README.md).
 - Clients for **Windows, macOS 12+, Android and iOS** (Flutter); server for **macOS 14+**
   on Apple silicon (menu-bar app, notarized).
 
@@ -74,15 +81,17 @@ so macOS opens them without Gatekeeper warnings.
 ## Quick start
 
 1. On the Mac, install **Remote Display MC Server** from the DMG, open it, turn the service
-   on, grant Screen Recording and Accessibility, and set a password.
+   on, grant Screen Recording and Accessibility, and set a password (12 characters or more;
+   *Generate* makes one).
 2. On the client, tap the Mac in *Your computers* (or connect to its IP, port `21118`, with
-   that password). Machines on the same LAN are discovered automatically, and the server
-   tells the client its Tailscale address too, so the Mac stays reachable from other
-   networks. Only the computers that answer from where you are show up, each with its
-   addresses (Tailscale first, then LAN); the ones that do not answer wait behind a one-line
-   note you can expand. Tap a chip to pick the network, the card to connect; the gear renames
-   the computer, adds an address or forgets a password. The first time, the client shows the
-   Mac's key: check that it matches *This Mac's key* in the server's window.
+   that password). Machines on the same LAN are discovered automatically, and after the
+   first login the server tells the client its Tailscale address too, so the Mac stays
+   reachable from other networks. Only the computers that answer from where you are show
+   up, each with its addresses (Tailscale first, then LAN); the ones that do not answer wait
+   behind a one-line note you can expand. Tap a chip to pick the network, the card to
+   connect; the gear renames the computer, adds an address or forgets a password. The first
+   time, the client shows the Mac's key: check that it matches *This Mac's key* in the
+   server's window.
 3. Open the display menu in the toolbar: pick a display, open it in a new window, or
    show all of them. Want a virtual monitor? Add it on the Mac with SimpleDisplay; it
    shows up as one more display.
@@ -96,8 +105,10 @@ so macOS opens them without Gatekeeper warnings.
   restarts the video every second.
 - `engine/rustdesk/` — a vendored fork of RustDesk 1.5.1 with the changes listed in
   [`HOOKS.md`](HOOKS.md) and [`tools/patches/`](tools/patches/): serverless LAN
-  discovery with the Tailscale address advertised, and stability work around macOS
-  display reconfiguration (mirrored displays, Retina capture with several clients).
+  discovery, the Tailscale address given at login, the host's own policy and settings
+  ([decision 0042](docs/architecture/decisions/0042-host-policy-and-settings.md)), and
+  stability work around macOS display reconfiguration (mirrored displays, Retina capture
+  with several clients).
 - `client/` — the Flutter client (new UI on top of the engine's `flutter_hbb` package).
 - `docs/tests/` — measurements, VM harnesses and verification notes behind the macOS 26
   quirks we hit (mirror sets, per-process display lists, capture streams going silent),

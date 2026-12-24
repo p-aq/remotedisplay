@@ -33,6 +33,8 @@ fn build_mac() {
         ("src/platform/macos_mic_capture.mm", "macos_mic_capture"),
         ("src/platform/macos_camera_sink.mm", "macos_camera_sink"),
         ("src/platform/macos_mic_sink.mm", "macos_mic_sink"),
+        // remotedisplay: the owner check before a forgotten password is replaced (decision 0042).
+        ("src/platform/macos_owner_auth.mm", "macos_owner_auth"),
     ] {
         cc::Build::new().flag("-std=c++17").file(camera).compile(lib);
         println!("cargo:rerun-if-changed={}", camera);
@@ -46,6 +48,7 @@ fn build_mac() {
         "CoreMediaIO",
         "CoreText",
         "CoreVideo",
+        "LocalAuthentication",
         "VideoToolbox",
     ] {
         println!("cargo:rustc-link-lib=framework={}", framework);
