@@ -118,7 +118,10 @@ was never needed by this fork: decision 0036 only described its effect.
 
 **The controller shows the session's real state.** The session pill shows a closed padlock
 and *Encrypted · host key verified* from the connection itself (`connection_ready`'s `secure`),
-or an open red one with *Not encrypted*; the home's padlock line is gone. The website (en, es,
+or an open red one with *Not encrypted*; the home's padlock line is gone. A direct session sends
+`connection_ready` only once its host key is accepted, so the padlock never shows while the key
+question is open, and the session model tells the toolbar when it arrives (upstream's model
+updated only its own connection-type state, so the padlock waited for an unrelated redraw). The website (en, es,
 de), the README, the camera and audio spec and decision 0003 now say what is true.
 
 ## Options not taken
@@ -164,9 +167,7 @@ de), the README, the camera and audio spec and decision 0003 now say what is tru
   bound proof.
 - Known limits: removing an address in the home deletes its pin with it, so a key that changed
   there shows as new afterwards; a pin made before a first successful login is kept but not
-  listed in the home until a login fills in its peer info; the session chip says *Encrypted ·
-  host key verified* from the moment the stream is encrypted, while the key prompt is still
-  open.
+  listed in the home until a login fills in its peer info.
 - Tested: engine unit tests (`host_key::tests`: handshake round trip, a plaintext host and a
   plaintext controller refused, a key that did not sign refused, pins known/new/changed/known
   elsewhere, password borrowing only by key, bound proof, 32-byte challenge, the global cap);
