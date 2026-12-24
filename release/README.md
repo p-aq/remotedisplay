@@ -60,7 +60,8 @@ binaries in git (`release/out/` is in .gitignore).
    1.0.16-paq.1 itself shipped at 15.0 for both apps (decision 0038). Below 15.0 the engine needs:
    - **Codec libraries built for 12.0.** `engine/rustdesk/res/vcpkg-triplets/arm64-osx.cmake`
      sets it, and maps vcpkg's folders out of their asserts and debug info
-     (`-ffile-prefix-map`, #109). Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
+     (`-ffile-prefix-map`, #109; `release-mac.sh` stops before the engine build on libraries
+     built without it). Rebuild them with a vcpkg checkout at the manifest's baseline (`9e593bb`, vcpkg
      tool 2026-07-27), from `engine/rustdesk`:
      `$VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root=$VCPKG_ROOT/installed`.
      Nothing tells cargo that the libraries changed or moved: the crates that use them keep

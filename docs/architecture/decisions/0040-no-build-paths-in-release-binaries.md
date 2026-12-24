@@ -61,7 +61,8 @@ images under `/Volumes/`).
   The libvpx overlay port gave its configure none of the triplet's flags on macOS; it now
   exports them as `CFLAGS` and `CXXFLAGS`, not `--extra-cflags`, which libvpx would write
   into the configure line it builds into the library. The iOS and Android triplets are
-  unchanged.
+  unchanged. vcpkg's buildtrees must stay under its root, as they are by default: one moved
+  elsewhere (`--x-buildtrees-root`) isn't mapped.
 - **A release check, `release/check-build-paths.sh`.** It runs on both engine binaries as
   soon as they're built and on every Mach-O in both apps before notarizing, and stops the
   build on an LC_RPATH with `rustlib` in it, or on any path under `/Users/<name>/` or
@@ -70,7 +71,9 @@ images under `/Volumes/`).
   the checkout, `CARGO_HOME`, `RUSTUP_HOME`, `VCPKG_ROOT` and the home folder. That also
   covers what the fixes above don't name: the pub cache, the Flutter SDK, an Xcode on
   another drive. Paths packed next to each other are cut apart first, so one that is let
-  through can't carry the next.
+  through can't carry the next. A codec library's source path (`…/buildtrees/<port>/` for
+  one of the six ports) must also read `/vcpkg/buildtrees/<port>/`, whatever vcpkg's root
+  was; `release-mac.sh` checks that in the libraries themselves before it builds the engine.
 - **One thing stays, and the check counts it in its output instead of failing:** the
   registrant's URI in `App.framework`, exactly. (Until 2026-12-23 the codec libraries' paths
   were let through too; the owner chose to rebuild the libraries before paq.2.)
@@ -80,10 +83,12 @@ images under `/Volumes/`).
 - **The rpath is gone and so are the paths, but one:** `App.framework` names the checkout
   once, which shows the drive and the workspace folder.
 - **The codec libraries must be rebuilt on every Mac that builds a release.** cargo doesn't
-  notice, and nothing else does: libraries built before the triplet change keep the paths,
-  and the check stops the release on them, saying to rebuild them (`release/README.md`). The
-  build Mac's shared `toolchains/vcpkg` was rebuilt 2026-12-23; the libraries from before are
-  set aside outside the repository with the way back.
+  notice: libraries built before the triplet change keep the paths, and `release-mac.sh`
+  stops before the engine build, saying to rebuild them (`release/README.md`). The build
+  Mac's shared `toolchains/vcpkg` was rebuilt 2026-12-23; the libraries from before are set
+  aside outside the repository with the way back. Every checkout there links that one tree,
+  so a `vcpkg install` from a checkout older than the triplet change puts the old libraries
+  back, from vcpkg's binary cache in seconds; the next release then stops at that check.
 - **What the libraries still name, unlinked:** ffmpeg's and libvpx's configure lines, which
   they keep as strings for `avcodec_configuration()` and its kin and for
   `vpx_codec_build_config()`: the `--prefix` in vcpkg's `packages` folder, the `pkg-config`
@@ -147,9 +152,10 @@ The six libraries rebuilt in the build Mac's shared vcpkg tree with the triplet'
 - **The libraries:** the same ports and versions (aom 3.14.1, ffmpeg 7.1.1, libjpeg-turbo
   3.2.0, libvpx 1.15.2, libyuv 1857, opus 1.5.2); their vcpkg ABI records differ from the old
   ones only in the triplet's hash, the helper ports' and libvpx's port file; the same
-  compiler. All 20 (release and debug) say `minos 12.0`. No path of the build Mac is
+  compiler. All 20 (release and debug) say `minos 12.0`. No source path of the build Mac is
   compiled into any of them: the release libraries had 68 (opus 63, libavcodec 5), the debug
-  ones 21 to 898 each, all now `/vcpkg/buildtrees/…`. The flag is in every port's compile
+  ones 21 to 898 each, all now `/vcpkg/buildtrees/…`. What remains are the configure lines
+  (above): 3 paths in each of ffmpeg's three libraries and 1 in libvpx's. The flag is in every port's compile
   lines (`build.ninja` of the CMake ports and pkgconf, ffmpeg's `cflags.rsp`, libvpx's
   `libs-*.mk`) and in none of the configure lines the libraries keep. libvpx's objects say
   SDK 27.3, the others 27.2: libvpx's configure asks `xcrun`, which follows `DEVELOPER_DIR`,
@@ -163,6 +169,8 @@ The six libraries rebuilt in the build Mac's shared vcpkg tree with the triplet'
   `check-macos-imports.sh` passes (937 and 986 strong imports), no STABS in the 24 Mach-O
   files, and the controller starts and maps its library from its bundle.
 - **The check:** both apps pass with only the registrant counted. It now fails paq.1's
-  engine binaries on their codec paths too, with the hint to rebuild the libraries, and test
-  binaries with a codec path in the old vcpkg folder, in today's `VCPKG_ROOT`, or in a
-  `VCPKG_ROOT` outside `/Users` and `/Volumes`; it passes one with a `/vcpkg/…` path.
+  engine binaries on their 59 codec paths each, with the hint to rebuild the libraries, and
+  test binaries with a codec path in the old vcpkg folder, in today's `VCPKG_ROOT`, or under
+  `/opt/vcpkg` with `VCPKG_ROOT` unset; it passes one with a `/vcpkg/…` path. The check
+  before the engine build finds 0 unmapped source paths in the rebuilt libraries, and 68 in
+  both the 2026-12-21 set and paq.1's.

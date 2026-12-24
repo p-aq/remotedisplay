@@ -3,9 +3,11 @@
 # Fails if a Mach-O file (each one inside an app) has an LC_RPATH into a Rust toolchain, or an
 # absolute path of the Mac that built it (#109, decision 0040): anything under /Users/<name>/
 # or /Volumes/<name>/, and anything under the build's own folders wherever they are (this
-# checkout, CARGO_HOME, RUSTUP_HOME, VCPKG_ROOT, HOME). The engine's own strings with /Users/
-# or /Volumes/ in them (an AppleScript's "/Users/" & user & "/Library/...", launchctl's
-# /Users/, the disk-image test's /Volumes/) have no folder name after it, so they don't count.
+# checkout, CARGO_HOME, RUSTUP_HOME, VCPKG_ROOT, HOME), or a codec library source path
+# (<root>/buildtrees/<port>/) that isn't /vcpkg/buildtrees/<port>/. The engine's own strings
+# with /Users/ or /Volumes/ in them (an AppleScript's "/Users/" & user & "/Library/...",
+# launchctl's /Users/, the disk-image test's /Volumes/) have no folder name after it, so they
+# don't count.
 # release-mac.sh runs it on both engine binaries once they are built, and on both apps before
 # notarizing them.
 # How the paths are kept out: the engine is built without rpath and with --remap-path-prefix
@@ -21,6 +23,7 @@ set -euo pipefail
 [ $# -gt 0 ] || { echo "usage: check-build-paths.sh <App.app | Mach-O>..." >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REGISTRANT=/client/.dart_tool/flutter_build/dart_plugin_registrant.dart
+CODEC='(aom|ffmpeg|libjpeg-turbo|libvpx|libyuv|opus)'
 resolved() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }   # as cargo and Flutter see it
 unique() { printf '%s\n' "$@" | awk 'NF && $0 != "/" && !seen[$0]++'; }
 
@@ -52,10 +55,15 @@ split_paths() {
 
 FAIL=0; FILES=0
 check() { # check <Mach-O>
-  local f="$1" name="${1#"$ROOT/"}" rp left registrant=0 r
+  local f="$1" name="${1#"$ROOT/"}" rp codec left registrant=0 r
   rp=$(otool -l "$f" | grep -A2 'cmd LC_RPATH' | grep rustlib || true)
   if [ -n "$rp" ]; then
     echo "ERROR: $name has an LC_RPATH into a Rust toolchain:"; echo "$rp"; FAIL=1
+  fi
+  # A codec library source path must read /vcpkg/buildtrees/<port>/, whatever vcpkg's root was.
+  codec=$({ LC_ALL=C grep -aoE -- "$PATHCHARS/buildtrees/$CODEC/" "$f" || true; } | { grep -vc '^/vcpkg/buildtrees/' || true; })
+  if [ "$codec" != 0 ]; then
+    echo "ERROR: $name has $codec codec library source path(s) not mapped to /vcpkg/: the libraries in \$VCPKG_ROOT/installed were built before the triplet's -ffile-prefix-map, or with vcpkg's buildtrees outside its root; rebuild them (release/README.md)"; FAIL=1
   fi
   left=$({ LC_ALL=C grep -aoE -- "$PATTERN" "$f" || true; } | split_paths)
   [ -n "$left" ] || return 0
@@ -68,9 +76,6 @@ check() { # check <Mach-O>
   if [ -n "$left" ]; then
     echo "ERROR: $name has $(printf '%s\n' "$left" | wc -l | tr -d ' ') path(s) of the build Mac, e.g.:"
     printf '%s\n' "$left" | sed -n '1,3s/^/  /p'; FAIL=1   # not head: SIGPIPE under pipefail
-    if [ "$(printf '%s\n' "$left" | { grep -c /buildtrees/ || true; })" != 0 ]; then
-      echo "  (vcpkg buildtrees: the codec libraries in \$VCPKG_ROOT/installed were built without the triplet's -ffile-prefix-map; rebuild them, release/README.md)"
-    fi
   fi
   if [ "$registrant" != 0 ]; then echo "  left by choice: $name has the Dart plugin registrant's path ($registrant)"; fi
 }

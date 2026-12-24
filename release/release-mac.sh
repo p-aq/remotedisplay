@@ -141,6 +141,14 @@ CODECS_MACOS=$(for a in "$CODECS"/*.a; do otool -l "$a"; done | awk '$1 == "mino
 if [ -z "$CODECS_MACOS" ] || ! macos_le "$CODECS_MACOS" "$CLIENT_MACOS"; then
   echo "ERROR: the codec libraries in $CODECS need macOS ${CODECS_MACOS:-?}, newer than $CLIENT_MACOS: rebuild them (release/README.md)"; exit 1
 fi
+#    Libraries from before the triplet's -ffile-prefix-map (#109) would fail
+#    check-build-paths.sh only after both engine builds: stop here instead. Their configure
+#    lines name vcpkg's packages and installed folders, never buildtrees.
+UNMAPPED=$(for a in "$CODECS"/*.a; do LC_ALL=C grep -aoE '[A-Za-z0-9._+@/-]*/buildtrees/(aom|ffmpeg|libjpeg-turbo|libvpx|libyuv|opus)/' "$a" || true; done \
+  | { grep -vc '^/vcpkg/buildtrees/' || true; })
+if [ "$UNMAPPED" != 0 ]; then
+  echo "ERROR: the codec libraries in $CODECS have $UNMAPPED source path(s) not mapped to /vcpkg/: rebuild them with the overlay triplet (release/README.md)"; exit 1
+fi
 #    No path of this Mac and no LC_RPATH into its Rust toolchain in the engine (#109):
 #    - Upstream's `[profile.release] rpath = true` (engine/rustdesk/Cargo.toml) gives both
 #      binaries an LC_RPATH to rustup's lib/rustlib folder, relative to target/release. They
@@ -156,7 +164,7 @@ fi
 #      replace those and drop the __CGPreLoginApp section rdmcd needs at the login window
 #      (checked below). Cargo splits the variable at spaces, so no path may have one.
 #    - The codec libraries come without vcpkg's folders in their asserts: the overlay triplet
-#      builds them with -ffile-prefix-map. Libraries built before it fail the check below.
+#      builds them with -ffile-prefix-map. Libraries built before it stop the release above.
 #    What stays, by choice, is in release/check-build-paths.sh.
 if [ -n "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}" ]; then   # set at all, even empty, cargo uses it
   echo "ERROR: unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS: they replace engine/rustdesk/.cargo/config.toml's rustflags and the remap"; exit 1
