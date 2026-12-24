@@ -443,29 +443,23 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
+            let mut conn =
+                connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT).await?;
+            // remotedisplay: encrypted, and the host's key comes back to be checked against
+            // the pin before any login (decision 0041).
+            let host_key = crate::host_key::controller_handshake(&mut conn).await?;
             return Ok((
-                (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
+                (conn, true, Some(host_key), None, "TCP"),
                 (0, "".to_owned()),
                 false,
             ));
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
+            let mut conn = connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?;
+            let host_key = crate::host_key::controller_handshake(&mut conn).await?;
             return Ok((
-                (
-                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
+                (conn, true, Some(host_key), None, "TCP"),
                 (0, "".to_owned()),
                 false,
             ));
@@ -2921,6 +2915,9 @@ pub struct LoginConfigHandler {
     pub enable_trusted_devices: bool,
     pub record_state: bool,
     pub record_permission: bool,
+    // remotedisplay: the host key a direct session verified and the user accepted
+    // (host_key::confirm); the login proof is bound to it (decision 0041).
+    pub direct_host_key: Option<Vec<u8>>,
 }
 
 impl Deref for LoginConfigHandler {
@@ -3714,6 +3711,11 @@ impl LoginConfigHandler {
         };
         let mut config = self.load_config();
         config.info = serde.clone();
+        // remotedisplay: the file may have gone since the pin was written (a recent-peers load
+        // drops files without peer info), and this write would leave the pin out.
+        if let Some(key) = self.direct_host_key.as_deref() {
+            config.host_key = crate::host_key::encode(key);
+        }
         let password = self.password.clone();
         let password0 = config.password.clone();
         let remember = self.remember;
@@ -4893,6 +4895,20 @@ pub async fn handle_hash(
             lc.write().unwrap().password_source = Default::default();
         }
     }
+    // remotedisplay: the saved password of another address with this session's verified host
+    // key pinned: the same computer (decision 0041).
+    if password.is_empty() {
+        let borrowed = {
+            let lc = lc.read().unwrap();
+            lc.direct_host_key
+                .as_deref()
+                .and_then(|key| crate::host_key::borrowed_password(lc.get_id(), key))
+        };
+        if let Some(borrowed) = borrowed {
+            password = borrowed;
+            lc.write().unwrap().password_source = Default::default();
+        }
+    }
     // personal ab password
     if password.is_empty() {
         try_get_password_from_personal_ab(lc.clone(), &mut password);
@@ -4929,10 +4945,8 @@ pub async fn handle_hash(
         interface.msgbox("input-password", "Password Required", "", "");
         Vec::new()
     } else {
-        let mut hasher = Sha256::new();
-        hasher.update(&password);
-        hasher.update(&hash.challenge);
-        hasher.finalize()[..].into()
+        let host_key = lc.read().unwrap().direct_host_key.clone();
+        crate::host_key::login_proof(&password, hash.challenge.as_bytes(), host_key.as_deref())
     };
 
     if let Err(error) = send_login(
@@ -5040,10 +5054,14 @@ pub async fn handle_login_from_ui(
         res[..].into()
     };
     lc.write().unwrap().password = hash_password.clone();
-    let mut hasher2 = Sha256::new();
-    hasher2.update(&hash_password[..]);
-    hasher2.update(&lc.read().unwrap().hash.challenge);
-    hash_password = hasher2.finalize()[..].to_vec();
+    hash_password = {
+        let lc = lc.read().unwrap();
+        crate::host_key::login_proof(
+            &hash_password,
+            lc.hash.challenge.as_bytes(),
+            lc.direct_host_key.as_deref(),
+        )
+    };
 
     send_login(
         lc.clone(),
@@ -5384,6 +5402,8 @@ lazy_static::lazy_static! {
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
     msgtype == "error"
         && title == "Connection Error"
+        // remotedisplay: the direct handshake's refusals are final (decision 0041).
+        && !crate::host_key::is_final_error(text)
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")

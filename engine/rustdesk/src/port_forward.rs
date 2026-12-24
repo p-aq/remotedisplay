@@ -185,6 +185,17 @@ async fn connect_and_login(
             return Ok(None);
         }
     }
+    // remotedisplay: as in io_loop, a direct session needs a host key the user knows.
+    if crate::common::is_direct_ip_access(id) {
+        let accepted = match pk.as_deref() {
+            Some(key) => crate::host_key::confirm(&interface, ui_receiver, &mut stream, key, false).await,
+            None => false,
+        };
+        if !accepted {
+            *close_port_forward = true;
+            return Ok(None);
+        }
+    }
     let mut buffer = Vec::new();
     let mut received = false;
     let mut challenge = None;
@@ -428,6 +439,17 @@ async fn connect_and_login_mux(
     interface.update_direct(Some(direct));
     if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {
         if !confirm_insecure_connection(&interface, ui_receiver).await {
+            *close_port_forward = true;
+            return Ok(None);
+        }
+    }
+    // remotedisplay: as in io_loop, a direct session needs a host key the user knows.
+    if crate::common::is_direct_ip_access(id) {
+        let accepted = match pk.as_deref() {
+            Some(key) => crate::host_key::confirm(&interface, ui_receiver, &mut stream, key, false).await,
+            None => false,
+        };
+        if !accepted {
             *close_port_forward = true;
             return Ok(None);
         }

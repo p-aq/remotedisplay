@@ -351,22 +351,39 @@ class _SessionToolbarState extends State<SessionToolbar> {
       listenable: _ffi.ffiModel,
       builder: (context, _) {
         final label = chipLabel(_host, widget.peerId);
+        // What the connection itself says, once it is up (decision 0041): a direct session
+        // is encrypted only after the host proved it holds the key this device pinned.
+        final secure = _ffi.ffiModel.secure;
         final chip = Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: _fgDim,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0.2,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (secure != null) ...[
+              Icon(secure ? Icons.lock_rounded : Icons.lock_open_rounded,
+                  size: 12, color: secure ? _fgDim : _danger),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: const TextStyle(
+                color: _fgDim,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 0.2,
+              ),
             ),
-          ),
+          ]),
         );
-        return label == widget.peerId
+        final state = secure == null
+            ? null
+            : secure
+                ? 'Encrypted · host key verified'
+                : 'Not encrypted';
+        final tip = [if (label != widget.peerId) widget.peerId, if (state != null) state]
+            .join('\n');
+        return tip.isEmpty
             ? chip
             : Tooltip(
-                message: widget.peerId,
+                message: tip,
                 waitDuration: const Duration(milliseconds: 400),
                 child: chip);
       });

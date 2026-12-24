@@ -493,7 +493,7 @@
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
                 </div>
                 <h3 data-i18n="feat_private_title">Private by construction</h3>
-                <p data-i18n="feat_private_desc">Direct connection on your LAN or VPN with a password you set. No accounts, no IDs, no third-party servers. Everything is open source.</p>
+                <p data-i18n="feat_private_desc">Direct, encrypted connection on your LAN or VPN with a password you set. The client checks your Mac's key the first time and stops if it ever changes. No accounts, no IDs, no third-party servers. Everything is open source.</p>
             </div>
         </div>
     </div>
@@ -592,7 +592,7 @@
                 <p data-i18n="how_desc">Remote Display MC is a fork of Remote Display, itself a fork of RustDesk 1.5.1. The engine, the protocol and the client plumbing are RustDesk's; the serverless discovery, the Tailscale-aware clients, the macOS menu-bar server and the stability work for mirrored displays are what Remote Display adds. Remote Display MC adds camera and microphone forwarding.</p>
                 <div class="how-detail">
                     <h4 data-i18n="how_rustdesk_title">From RustDesk</h4>
-                    <p data-i18n="how_rustdesk_desc">Screen capture, video encoding, input injection and the encrypted direct connection all come from the RustDesk engine, vendored with its changes documented in the repository. Remote Display MC would not exist without it.</p>
+                    <p data-i18n="how_rustdesk_desc">Screen capture, video encoding, input injection and the encryption of the connection all come from the RustDesk engine, vendored with its changes documented in the repository; Remote Display MC switches that encryption on for direct connections and has the client check each Mac's key. Remote Display MC would not exist without it.</p>
                 </div>
                 <div class="how-detail">
                     <h4 data-i18n="how_server_title">Server (macOS 14+)</h4>
@@ -604,7 +604,7 @@
                 </div>
                 <div class="how-detail">
                     <h4 data-i18n="how_transport_title">Transport</h4>
-                    <p data-i18n="how_transport_desc">RustDesk's protocol over a direct IP connection, no rendezvous or relay. LAN peers are discovered automatically, and the server announces its Tailscale address so clients reach it from other networks through your own VPN.</p>
+                    <p data-i18n="how_transport_desc">RustDesk's protocol over a direct IP connection, encrypted, no rendezvous or relay. With no server to vouch for the Mac, the client remembers its key at the first connection, once you have compared it with the one the server shows, and refuses a changed one. LAN peers are discovered automatically, and the server announces its Tailscale address so clients reach it from other networks through your own VPN.</p>
                 </div>
                 <div class="how-detail">
                     <h4 data-i18n="how_measured_title">Measured, not assumed</h4>
@@ -659,7 +659,7 @@
             <div class="start-card">
                 <div class="tag purple"><span class="dot"></span> <span data-i18n="start_step2">Step 2 &middot; on your PC, tablet or phone</span></div>
                 <h3 data-i18n="start_client_title">Install a client</h3>
-                <p data-i18n="start_client_desc">Connect to the Mac's IP on port 21118 with that password, or tap it in Your computers. Then open the display menu in the toolbar: pick a display, open it in a new window, or show all of them.</p>
+                <p data-i18n="start_client_desc">Connect to the Mac's IP on port 21118 with that password, or tap it in Your computers. The first time, check that the key the client shows matches the one in the server's window. Then open the display menu in the toolbar: pick a display, open it in a new window, or show all of them.</p>
                 <a href="#download" class="btn btn-outline" style="justify-content:center;">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
                     <span data-i18n="start_client_btn">All downloads</span>
@@ -741,7 +741,7 @@
             </div>
             <div class="limitation-item">
                 <svg class="lim-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
-                <p data-i18n="lim_3">No relay yet: connections are direct, on your LAN or through a VPN.</p>
+                <p data-i18n="lim_3">No relay yet: connections are direct, on your LAN or through a VPN. They are always encrypted, so the apps connect only to Remote Display MC 1.0.16-paq.2 or later, not to the original Remote Display or older versions.</p>
             </div>
             <div class="limitation-item">
                 <svg class="lim-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>

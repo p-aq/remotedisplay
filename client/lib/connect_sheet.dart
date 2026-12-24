@@ -127,8 +127,9 @@ class _ConnectSheetState extends State<ConnectSheet> {
   MachineRoute get _route =>
       widget.machine.route(_ip) ?? widget.machine.routes.first;
 
-  /// A password is known for the route itself or for another address seen to
-  /// be the same computer (the home copies it over on connect).
+  /// A password is known for the route itself or for another address with the
+  /// same host key pinned; for a route with no key pinned yet, the engine lends
+  /// it only once the host proves it holds that key (decision 0041).
   MachineRoute? get _donor => widget.machine.donorFor(_route);
   bool get _known => _route.saved || _donor != null;
 
@@ -220,17 +221,36 @@ class _ConnectSheetState extends State<ConnectSheet> {
               ],
             ),
           ],
+          if (!r.ownId) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(Icons.info_outline, size: 14, color: ui.muted),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    "First connection through this address: you'll be asked to compare the Mac's key with the one Remote Display MC Server shows, unless another address of this Mac already checked it.",
+                    style: TextStyle(color: ui.muted, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           if (_known)
             Row(
               children: [
                 Icon(Icons.key_rounded, size: 15, color: ui.muted),
                 const SizedBox(width: 8),
-                Text(
-                    r.saved
-                        ? 'Password saved for this address'
-                        : 'Password saved for this computer (${_donor!.kind})',
-                    style: TextStyle(color: ui.fgSoft, fontSize: 13)),
+                Flexible(
+                  child: Text(
+                      r.saved
+                          ? 'Password saved for this address'
+                          : r.ownId
+                              ? 'Password saved for this computer (${_donor!.kind})'
+                              : 'Password saved for ${_donor!.kind}: used here once this address proves it is the same Mac',
+                      style: TextStyle(color: ui.fgSoft, fontSize: 13)),
+                ),
               ],
             )
           else ...[
@@ -325,6 +345,14 @@ class _ConnectSheetState extends State<ConnectSheet> {
             if (route.saved) ...[
               const SizedBox(width: 6),
               Icon(Icons.key_rounded, size: 12, color: ui.muted),
+            ],
+            if (route.ownId) ...[
+              const SizedBox(width: 6),
+              Tooltip(
+                message: "This Mac's key was checked through this address",
+                child: Icon(Icons.verified_user_outlined,
+                    size: 12, color: ui.muted),
+              ),
             ],
           ],
         ),

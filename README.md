@@ -29,7 +29,9 @@ Remote Display MC is a self-hosted remote desktop for macOS hosts, built on the
 microphone forwarding to [Remote Display](https://remotedisplay.app): a Mac controller's
 camera and microphone show up on the Mac it controls as *Remote Display Camera* and
 *Remote Display Microphone*, for calls and dictation there. It installs beside the original
-Remote Display under its own name and identifiers, and talks the same protocol.
+Remote Display under its own name and identifiers. Its sessions are encrypted and the client
+checks the Mac's key, so since 1.0.16-paq.2 it connects only to Remote Display MC 1.0.16-paq.2
+or later, not to the original Remote Display or older versions: update both apps together.
 
 Remote Display itself started as a fork to control a Mac Studio from a Windows PC over
 Tailscale without signing up anywhere: a direct connection with a password, machines discovered on the LAN, and the
@@ -49,8 +51,10 @@ themselves are the Mac's business (add virtual ones with
   Pick the network per computer; passwords are remembered per address.
 - **iPad with an external monitor.** Put one of the Mac's displays on the connected
   monitor and keep another on the iPad. Trackpad-style touch input.
-- **No accounts, no cloud, no IDs.** Direct connection over your LAN or VPN
-  (Tailscale works well), with a password you set. Nothing leaves your network.
+- **No accounts, no cloud, no IDs.** Direct, encrypted connection over your LAN or VPN
+  (Tailscale works well), with a password you set. With no server to vouch for the Mac, the
+  client remembers its key the first time, once you have compared it with the one the server
+  shows, and refuses a changed one. Nothing leaves your network.
 - Clients for **Windows, macOS 12+, Android and iOS** (Flutter); server for **macOS 14+**
   on Apple silicon (menu-bar app, notarized).
 
@@ -61,7 +65,7 @@ page, named `RDMC-…`: Windows installer and portable zip, macOS client and ser
 Android APK, iOS IPA (development signing for now). The original Remote Display's releases
 are on its own site. Both servers can be installed on one Mac, but only one serves at a time:
 they use the same port, so turn the other one's service off (Remote Display MC Server says
-when another server listens on its port).
+when another server holds its port).
 
 The macOS builds are Apple silicon only for now (the engine is not built for Intel). The
 client and server DMGs are signed with a Developer ID certificate and notarized by Apple,
@@ -75,9 +79,10 @@ so macOS opens them without Gatekeeper warnings.
    that password). Machines on the same LAN are discovered automatically, and the server
    tells the client its Tailscale address too, so the Mac stays reachable from other
    networks. Only the computers that answer from where you are show up, each with its
-   addresses (LAN, Tailscale); the ones that do not answer wait behind a one-line note you
-   can expand. Tap a chip to pick the network, the card to connect; the gear renames the
-   computer, adds an address or forgets a password.
+   addresses (Tailscale first, then LAN); the ones that do not answer wait behind a one-line
+   note you can expand. Tap a chip to pick the network, the card to connect; the gear renames
+   the computer, adds an address or forgets a password. The first time, the client shows the
+   Mac's key: check that it matches *This Mac's key* in the server's window.
 3. Open the display menu in the toolbar: pick a display, open it in a new window, or
    show all of them. Want a virtual monitor? Add it on the Mac with SimpleDisplay; it
    shows up as one more display.

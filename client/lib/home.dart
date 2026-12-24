@@ -717,8 +717,9 @@ class _ClientHomeState extends State<ClientHome>
 
   /// Connects to [m] through [ip], remembering that choice. Without a typed
   /// password, an address that has none saved borrows the one saved for
-  /// another address seen to be the same computer (same engine id or salt,
-  /// so the hash is valid) — not from one grouped here by name alone.
+  /// another address with the same host key pinned (the same computer, so the
+  /// hash is valid); one with no key pinned yet borrows it in the session,
+  /// once the host has proved it holds that key (decision 0041).
   Future<void> _connectVia(Machine m, String ip,
       {String? password, bool remember = true}) async {
     await _rememberRoute(m.key, ip);
@@ -1136,15 +1137,6 @@ class _ClientHomeState extends State<ClientHome>
                 _aboutLink(ui, 'Issues',
                     'https://github.com/p-aq/remotedisplay/issues'),
                 _aboutLink(ui, 'Original project', 'https://remotedisplay.app'),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.lock_outline, size: 12, color: ui.muted),
-                    const SizedBox(width: 5),
-                    Text('Direct connection · no relay servers',
-                        style: TextStyle(color: ui.muted, fontSize: 12)),
-                  ],
-                ),
               ],
             ),
           ],

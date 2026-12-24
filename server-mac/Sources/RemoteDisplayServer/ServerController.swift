@@ -72,6 +72,10 @@ final class ServerController {
     var microphoneError: String?
     @ObservationIgnored private let microphoneDriver = MicrophoneDriver()
     var engineVersion = "—"
+    /// This Mac's host key, as the controller shows it at a first connection for the owner
+    /// to compare (decision 0041); empty until the service has made the key.
+    var hostKeyFingerprint = ""
+    private var hostKeyCheckedAt: Date?
     /// Newer release published on GitHub (e.g. "1.0.3"), or nil. Checked at launch and
     /// every 6 hours; the update itself stays manual (the link opens the releases page).
     /// This fork's releases: the original project's don't have the camera and microphone.
@@ -105,11 +109,11 @@ final class ServerController {
     /// straight from the DMG): the bundle path is temporary and the LaunchAgent will stop starting.
     var translocated: Bool { Bundle.main.bundlePath.contains("/AppTranslocation/") }
 
-    /// Another program that listens on the service port too, by name, while the engine
-    /// runs; nil when none does. The engine lets a second listener share its port
-    /// (SO_REUSEPORT), and the one that bound last takes the connections. Beside the
-    /// original Remote Display Server, whose service no longer stops this one's, both listen
-    /// on 21118 (decision 0036).
+    /// Another program that listens on the service port, by name, while the engine runs;
+    /// nil when none does. The engine no longer shares its port (decision 0041): while
+    /// another program holds it, the engine can't listen and tries again every few seconds.
+    /// The original Remote Display Server, whose service no longer stops this one's, also
+    /// listens on 21118 (decision 0036).
     var portSharedWith: String?
 
     var isReady: Bool { serviceRunning && screenOK && accessibilityOK && portSharedWith == nil }
@@ -120,7 +124,7 @@ final class ServerController {
         if engineProblem != nil { return "Cannot run on this Mac" }
         if !serviceRunning { return "Stopped" }
         if let other = portSharedWith {
-            return "Running · \(other) also listens on port \(Self.port): turn its service off"
+            return "Running · \(other) holds port \(Self.port): turn its service off"
         }
         let perms = (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1)
         if perms > 0 { return "Running · \(perms) permission\(perms == 1 ? "" : "s") missing" }
@@ -321,6 +325,12 @@ final class ServerController {
         // connection handler (`Input thread exited` every 2s).
         serviceRunning = processRunning()
         portSharedWith = serviceRunning ? otherListener() : nil
+        // Again every 30 s: the key is made anew if the engine's config is deleted.
+        if serviceRunning, hostKeyCheckedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+            hostKeyCheckedAt = Date()
+            hostKeyFingerprint = run(enginePath, ["--host-key-fingerprint"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if let (s, a, f) = readEnginePerms() {
             screenOK = s
             accessibilityOK = a

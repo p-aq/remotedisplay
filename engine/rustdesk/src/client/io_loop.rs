@@ -240,10 +240,15 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     stream_type
                 };
-                self.handler
-                    .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
+                // remotedisplay: a direct session says it is encrypted only once its host key is
+                // accepted, below (decision 0041).
+                let direct_ip = crate::common::is_direct_ip_access(&self.handler.get_id());
+                if !direct_ip {
+                    self.handler
+                        .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
+                }
                 if !is_secured
-                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                    && !direct_ip
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
                 {
                     self.send_close_reason(&mut peer, "").await;
@@ -253,10 +258,39 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handle_disconnected(round);
                     return;
                 }
+                // remotedisplay: a direct session goes on only with a host key the user knows
+                // (decision 0041); nothing of the login has been read or sent yet.
+                if direct_ip {
+                    let accepted = match pk.as_deref() {
+                        Some(key) => {
+                            crate::host_key::confirm(
+                                &self.handler,
+                                &mut self.receiver,
+                                &mut peer,
+                                key,
+                                true,
+                            )
+                            .await
+                        }
+                        None => false,
+                    };
+                    if !accepted {
+                        self.handle_disconnected(round);
+                        return;
+                    }
+                    self.handler
+                        .set_connection_type(is_secured, direct, stream_type);
+                }
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
-                    self.handler
-                        .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
+                    // remotedisplay: a direct session shows the host key as both apps do.
+                    self.handler.set_fingerprint(
+                        if direct_ip {
+                            crate::host_key::fingerprint(&pk.unwrap_or_default())
+                        } else {
+                            crate::common::pk_to_fingerprint(pk.unwrap_or_default())
+                        },
+                    );
                 }
 
                 // just build for now

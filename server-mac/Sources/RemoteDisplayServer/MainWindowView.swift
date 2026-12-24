@@ -232,13 +232,14 @@ struct MainWindowView: View {
             if c.lanIP == nil && c.tailscaleIP == nil {
                 Text("No network address detected").foregroundStyle(.secondary)
             }
+            if !c.hostKeyFingerprint.isEmpty { addrRow("This Mac's key", c.hostKeyFingerprint) }
         } header: {
             Text("Connect from another device")
         } footer: {
             if c.localNetworkOK == false {
                 Text("Allow… opens System Settings → Privacy & Security → Local Network; turn Remote Display MC Server on. Until then, connect by typing the address above.")
             } else {
-                Text("Direct connection only — no relay or account. Clients on the same network discover this Mac automatically; otherwise enter the address above.")
+                Text("Direct, encrypted connection only — no relay or account. Clients on the same network discover this Mac automatically; otherwise enter the address above. The first time a device connects, it shows this Mac's key: check that it matches the one above.")
             }
         }
     }

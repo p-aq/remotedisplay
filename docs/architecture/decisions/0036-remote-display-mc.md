@@ -132,5 +132,6 @@ they shared the LaunchAgent label, so starting one service stopped the other's; 
 does. The engine lets a second listener share its port (`SO_REUSEPORT`), and the one that bound
 last takes the connections, so the server app looks for another listener on port 21118 and,
 while there is one, shows *Running · Remote Display Server also listens on port 21118: turn its
-service off* instead of *Ready*. It leaves the other app's service alone. `host.sh before`
+service off* instead of *Ready*. (Since decision 0041 the engine no longer shares the port: the
+other server holds it until its service is off, and the text reads *… holds port 21118 …*.) It leaves the other app's service alone. `host.sh before`
 stops while port 21118 is taken.

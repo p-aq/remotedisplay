@@ -275,6 +275,10 @@ pub struct PeerConfig {
     pub password: Vec<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trusted_device_v2: String,
+    // remotedisplay: the host key pinned for this address at the first direct session
+    // (base64 of its ed25519 public key; decision 0041). Empty until then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host_key: String,
     #[serde(default, deserialize_with = "deserialize_size")]
     pub size: Size,
     #[serde(default, deserialize_with = "deserialize_size")]
@@ -403,6 +407,7 @@ impl Default for PeerConfig {
         Self {
             password: Default::default(),
             trusted_device_v2: Default::default(),
+            host_key: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -2046,7 +2051,9 @@ impl PeerConfig {
             .iter()
             .map(|(id, t, p)| {
                 let c = PeerConfig::load(&id);
-                if c.info.platform.is_empty() {
+                // remotedisplay: a host key pinned before a first login has no platform yet
+                // and must not be dropped (decision 0041).
+                if c.info.platform.is_empty() && c.host_key.is_empty() {
                     fs::remove_file(p).ok();
                 }
                 (id.clone(), t.clone(), c)

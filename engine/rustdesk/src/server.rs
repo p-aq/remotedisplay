@@ -94,6 +94,9 @@ type ConnMap = HashMap<i32, ConnInner>;
 pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
+    // remotedisplay: from the direct listener: the encrypted, host-authenticated handshake of
+    // host_key, and a login bound to our key (decision 0041).
+    pub direct: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -224,6 +227,11 @@ pub async fn create_tcp_connection(
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
+    // remotedisplay: an address the whitelist leaves out gets nothing of a direct handshake
+    // (decision 0041).
+    if meta.direct && !crate::host_key::whitelisted(addr.ip()) {
+        bail!("{} is not in the IP whitelist", addr.ip());
+    }
     let id = server.write().unwrap().get_new_id();
     // Admitted before the identity handshake, so a peer that stalls in it, or after it without
     // logging in, holds its place the whole time; an address over its share is turned away.
@@ -232,8 +240,15 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
+    let direct = meta.direct;
     tokio::select! {
-        handshake = identity_handshake(&mut stream, secure) => handshake?,
+        handshake = async {
+            if direct {
+                crate::host_key::host_handshake(&mut stream).await
+            } else {
+                identity_handshake(&mut stream, secure).await
+            }
+        } => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
