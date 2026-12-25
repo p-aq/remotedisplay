@@ -45,8 +45,9 @@
   looked up in RustDesk's repository with `git ls-remote`, never in the clone's own tags
   (a stale local tag is reported and ignored), and a commit is fetched by SHA and kept under
   `refs/upstream/<sha>`. `check.sh` with no argument lists upstream's tags newer than the
-  baseline, or on another commit at the same version. The self-test in a clone without tags
-  (`update.sh $(awk '{print $1; exit}' engine/BASELINE)`) gave an identical tree.
+  baseline, or on another commit at the same version. The self-test, `update.sh` to the same
+  commit in a clone with neither tags nor upstream's objects (`git clone --no-local
+  --no-tags`, so the fetches by SHA run), gave an identical tree.
 - **The engine is RustDesk 1.5.5** (`c8fcee5`), hbb_common `4aa4ed2`, cpal `3361bd6`.
   Upstream changed 315 files (+14,903/−2,999) since `e1ca097`. Our diff re-applied with 10
   files in conflict, each resolved by keeping both sides:
@@ -79,7 +80,9 @@
   login.
 - **The host build always checks the peer's executable** on the main IPC socket
   (`main_ipc_checks_peer_executable` in `src/ipc/auth.rs`, `HOOKS.md` E21): on macOS without
-  the `flutter` feature, a same-user peer must run the same executable as the engine. The
+  the `flutter` feature, a same-user peer must run the same executable as the engine. Upstream's
+  waits that keep a sender alive until the host has checked it (`set_data`, the codec check's
+  readback) follow the same condition, not `is_installed()`. The
   server app's commands (`--set-lan-password`, `--set-host-option`, `--host-options`,
   `--set-device-forward`, `--host-key-fingerprint`, `--check-perms`, `--version`, `--forgot`)
   are all `rdmcd` itself, so they keep working. The controller's engine keeps upstream's rule.
@@ -120,7 +123,9 @@
     input in serverless mode.
   - zstd-safe 7.1.0: the advisory is about the streaming write decoder; hbb_common's
     `decompress` uses the read decoder. zstd-sys 2.0.11: wasm only.
-  - openssl, quinn-proto, quinn-udp, quick-xml, users, libgit2-sys and libz-sys are not in
+  - libgit2-sys and libz-sys are build-time only (keepawake's build script, through
+    shadow-rs and git2): never in the binaries, never on peer input.
+  - openssl, quinn-proto, quinn-udp, quick-xml and users are not in
     the Mac builds.
   Unmaintained crates (sodiumoxide, bincode and others) stay; replacing them is upstream's
   call.
@@ -149,9 +154,15 @@
   `host_key.rs`, which is the parser change.
 - The engine is on upstream's current release, so the next sync starts from a commit that
   names itself, and the scripts no longer depend on the clone's tags.
-- A same-user process that isn't `rdmcd` can't use the host's main IPC socket any more: it
-  can't read the configuration, nor set the password or the options. Package D goes further
-  (code-signature check, the stored hash, the `/tmp` folder).
+- Same-user programs that don't run `rdmcd` (scripts, other tools, the controller) no longer
+  get the host's configuration or set its password or options through the main IPC socket.
+  This is not a boundary against code running as the owner: it can run the bundle's `rdmcd`
+  itself (`--set-host-option` turns a power on without the owner's confirmation, decision
+  0042) or edit the settings files. And the check identifies the peer by its pid when the
+  host accepts the connection, which a process can pass by connecting and then executing
+  `rdmcd` before the host looks. Package D goes further: the peer identified by its audit
+  token (`LOCAL_PEERTOKEN`), not its pid, its code signature, the stored hash, the `/tmp`
+  folder.
 - Upstream builds its macOS arm64 app with Flutter 3.44.9, because 3.24.5 crashes in
   `attributedSubstringForProposedRange` (#16817, text input). The controller stays on 3.24.5
   for now; whether it is hit is a check at the Macs.
