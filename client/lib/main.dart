@@ -129,7 +129,10 @@ Future<void> main(List<String> args) async {
     return null;
   });
   // Note: we do NOT call startService() — the client must not act as host/server.
-  await bind.mainCheckConnectStatus();
+  // Nor mainCheckConnectStatus(): it polls the main IPC socket every second, which
+  // on a Mac that is also a host is the host engine's. That engine answers only its
+  // own executable (decision 0043), so the poll would only fill both logs; the
+  // options the client reads come from the settings file.
   // Each connection opens its OWN window (our session is single-connection,
   // without RustDesk's tab bar).
   await bind.mainSetLocalOption(key: kOptionOpenNewConnInTabs, value: 'N');

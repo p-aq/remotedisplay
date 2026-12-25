@@ -7,6 +7,8 @@ typedef struct _Dart_Handle* Dart_Handle;
 
 #define AUDIO_BUFFER_MS 3000
 
+#define PASSWORD_MIN_CHARS 12
+
 #define TOKEN_BYTES 32
 
 #define MAX_RECORDS 128
@@ -134,7 +136,8 @@ WireSyncReturn wire_session_add_sync(struct wire_uint_8_list *session_id,
                                      bool force_relay,
                                      struct wire_uint_8_list *password,
                                      bool is_shared_password,
-                                     struct wire_uint_8_list *conn_token);
+                                     struct wire_uint_8_list *conn_token,
+                                     struct wire_uint_8_list *login_method);
 
 void wire_session_start(int64_t port_,
                         struct wire_uint_8_list *session_id,
@@ -970,8 +973,6 @@ void wire_send_url_scheme(int64_t port_, struct wire_uint_8_list *_url);
 
 WireSyncReturn wire_is_support_multi_ui_session(struct wire_uint_8_list *version);
 
-WireSyncReturn wire_is_selinux_enforcing(void);
-
 WireSyncReturn wire_main_default_privacy_mode_impl(void);
 
 WireSyncReturn wire_main_supported_privacy_mode_impls(void);
@@ -1376,7 +1377,6 @@ static int64_t dummy_method_to_enforce_bundling(void) {
     dummy_var ^= ((int64_t) (void*) wire_is_preset_password_mobile_only);
     dummy_var ^= ((int64_t) (void*) wire_send_url_scheme);
     dummy_var ^= ((int64_t) (void*) wire_is_support_multi_ui_session);
-    dummy_var ^= ((int64_t) (void*) wire_is_selinux_enforcing);
     dummy_var ^= ((int64_t) (void*) wire_main_default_privacy_mode_impl);
     dummy_var ^= ((int64_t) (void*) wire_main_supported_privacy_mode_impls);
     dummy_var ^= ((int64_t) (void*) wire_main_supported_input_source);

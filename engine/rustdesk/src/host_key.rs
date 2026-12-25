@@ -198,16 +198,13 @@ pub fn source_for_whitelist(addr: std::net::SocketAddr) -> std::net::IpAddr {
 }
 
 /// Whether the IP whitelist (`raw`, as stored) admits `ip`: empty or "0.0.0.0" admits every
-/// address. Entries are trimmed, so "a, b" admits b too (upstream #16692; decision 0042).
+/// address. Entries are split and trimmed by upstream's own parser, so "a, b" admits b too
+/// (upstream #16692; decisions 0042 and 0043).
 pub fn whitelist_admits(raw: &str, ip: std::net::IpAddr) -> bool {
     use cidr_utils::cidr::IpCidr;
-    let entries: Vec<&str> = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .collect();
+    let entries = crate::server::ip_whitelist_entries(raw);
     entries.is_empty()
-        || entries.contains(&"0.0.0.0")
+        || entries.iter().any(|x| x == "0.0.0.0")
         || entries
             .iter()
             .any(|x| IpCidr::from_str(x).map_or(false, |cidr| cidr.contains(ip)))
