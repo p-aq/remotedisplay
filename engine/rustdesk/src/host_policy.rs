@@ -39,7 +39,9 @@ const ENFORCED: [(&str, &str); 8] = [
 
 /// Off unless the owner turns them on: this fork's controller never offers them. The first
 /// four have a switch in the server app; the others do nothing on a Mac host (block input,
-/// the remote printer, viewing the host's camera) or only ask the controller (recording).
+/// the remote printer) or only ask the controller (recording). Viewing the host's camera
+/// works on a Mac host since RustDesk 1.5.5 (its `support_view_camera`): off here, with no
+/// switch, and the login is refused while it is off (decision 0043).
 const OFF_BY_DEFAULT: [&str; 8] = [
     keys::OPTION_ENABLE_TERMINAL,
     keys::OPTION_ENABLE_FILE_TRANSFER,

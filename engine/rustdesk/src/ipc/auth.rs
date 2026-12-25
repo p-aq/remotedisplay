@@ -585,13 +585,24 @@ pub(crate) fn log_rejected_windows_ipc_connection(
     );
 }
 
+// remotedisplay: upstream checks a same-user peer's executable only when is_installed(), that is
+// when running from /Applications/<app name>.app. Here that is the controller's bundle
+// (RemoteDisplayMC.app); the host engine runs as rdmcd inside "Remote Display MC Server.app", or
+// as a test build, so is_installed() is false there and every same-user process got in. The host
+// build always checks: the server app's command-line calls run the same rdmcd. The other uses of
+// is_installed() keep upstream's meaning (decision 0043).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn main_ipc_checks_peer_executable() -> bool {
+    cfg!(all(target_os = "macos", not(feature = "flutter"))) || crate::platform::is_installed()
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
     let peer_uid = stream.peer_uid();
     let server_uid = unsafe { libc::geteuid() };
     if is_allowed_unix_main_peer_uid(peer_uid, server_uid)
         && (peer_uid == Some(0)
-            || !crate::platform::is_installed()
+            || !main_ipc_checks_peer_executable()
             || ensure_peer_executable_matches_current_by_pid_opt(stream.peer_pid(), "").is_ok())
     {
         return true;
@@ -922,6 +933,30 @@ mod tests {
         assert!(is_allowed_unix_main_peer_uid(Some(501), 501));
         assert!(!is_allowed_unix_main_peer_uid(Some(502), 501));
         assert!(!is_allowed_unix_main_peer_uid(None, 501));
+    }
+
+    // remotedisplay: the host build checks a same-user peer's executable on the main socket even
+    // where is_installed() is false (this test binary, rdmcd in the server app's bundle): its own
+    // executable passes, another program does not (decision 0043).
+    #[test]
+    #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+    fn rdmc_host_main_ipc_checks_the_peer_executable() {
+        assert!(!crate::platform::is_installed());
+        assert!(super::main_ipc_checks_peer_executable());
+        assert!(
+            super::ensure_peer_executable_matches_current_by_pid_opt(Some(std::process::id()), "")
+                .is_ok()
+        );
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let refused =
+            super::ensure_peer_executable_matches_current_by_pid_opt(Some(other.id()), "").is_err();
+        other.kill().ok();
+        other.wait().ok();
+        assert!(refused);
+        assert!(super::ensure_peer_executable_matches_current_by_pid_opt(None, "").is_err());
     }
 
     #[test]
