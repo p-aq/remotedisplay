@@ -14,22 +14,6 @@ pub mod win_device;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-// remotedisplay: the controller's camera for camera forwarding.
-#[cfg(target_os = "macos")]
-pub mod macos_camera_capture;
-
-// remotedisplay: the controller's microphone access for microphone forwarding.
-#[cfg(target_os = "macos")]
-pub mod macos_mic_capture;
-
-// remotedisplay: the host's camera sink for camera forwarding.
-#[cfg(target_os = "macos")]
-pub mod macos_camera_sink;
-
-// remotedisplay: the host's virtual mic for microphone forwarding.
-#[cfg(target_os = "macos")]
-pub mod macos_mic_sink;
-
 #[cfg(target_os = "macos")]
 pub mod delegate;
 
@@ -166,13 +150,24 @@ pub fn get_wakelock(_display: bool) -> WakeLock {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-pub(crate) struct InstallingService; // please use new
+pub(crate) struct InstallingService; // please use a constructor
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl InstallingService {
+    #[cfg(target_os = "linux")]
     pub fn new() -> Self {
         *INSTALLING_SERVICE.lock().unwrap() = true;
         Self
+    }
+
+    #[cfg(windows)]
+    pub fn try_new() -> Option<Self> {
+        let mut installing = INSTALLING_SERVICE.lock().unwrap();
+        if *installing {
+            return None;
+        }
+        *installing = true;
+        Some(Self)
     }
 }
 

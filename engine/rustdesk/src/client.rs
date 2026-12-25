@@ -93,6 +93,8 @@ use crate::ui_session_interface::SessionPermissionConfig;
 
 pub use super::lang::*;
 
+mod login_method;
+
 #[cfg(not(target_os = "linux"))]
 mod audio_playback;
 #[cfg(target_os = "windows")]
@@ -100,11 +102,6 @@ mod audio_playback_recovery;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "client/tests/audio_state_tests.rs"]
 mod audio_state_tests;
-// remotedisplay: camera and microphone forwarding on the controller.
-pub mod device_forward;
-// remotedisplay: the spec's jitter buffer: the host's microphone path plays through it,
-// and AudioHandler keeps to its limits (decision 0029).
-pub(crate) mod jitter;
 pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
@@ -137,8 +134,6 @@ pub const SCRAP_X11_REF_URL: &str = "https://rustdesk.com/docs/en/manual/linux/#
 
 #[cfg(not(target_os = "linux"))]
 pub const AUDIO_BUFFER_MS: usize = 3000;
-
-#[cfg(not(target_os = "linux"))]
 
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -443,23 +438,29 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
-            let mut conn =
-                connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT).await?;
-            // remotedisplay: encrypted, and the host's key comes back to be checked against
-            // the pin before any login (decision 0041).
-            let host_key = crate::host_key::controller_handshake(&mut conn).await?;
             return Ok((
-                (conn, true, Some(host_key), None, "TCP"),
+                (
+                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
+                        .await?,
+                    true,
+                    None,
+                    None,
+                    "TCP",
+                ),
                 (0, "".to_owned()),
                 false,
             ));
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
-            let mut conn = connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?;
-            let host_key = crate::host_key::controller_handshake(&mut conn).await?;
             return Ok((
-                (conn, true, Some(host_key), None, "TCP"),
+                (
+                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
+                    true,
+                    None,
+                    None,
+                    "TCP",
+                ),
                 (0, "".to_owned()),
                 false,
             ));
@@ -496,7 +497,7 @@ impl Client {
 
         let (stop_udp_tx, stop_udp_rx) = oneshot::channel::<()>();
         let udp =
-        // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
+        // no need to care about multiple rendezvous servers case, since it is actually not used any more.
         // Shared state for UDP NAT test result
         if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
@@ -1859,6 +1860,7 @@ impl Client {
         conn_type: ConnType,
         ipv4: bool,
     ) -> ResultType<Stream> {
+        crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
         let relay_server = check_port(relay_server, RELAY_PORT);
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
@@ -2143,8 +2145,6 @@ pub struct AudioHandler {
     audio_decoder: Option<(AudioDecoder, Vec<f32>)>,
     #[cfg(target_os = "linux")]
     simple: Option<psimple::Simple>,
-    // remotedisplay: the spec's jitter buffer instead of upstream's AudioBuffer (decision
-    // 0029), with what it did, for the log.
     #[cfg(not(target_os = "linux"))]
     audio_buffer: AudioBuffer,
     #[cfg(not(target_os = "linux"))]
@@ -2341,31 +2341,6 @@ impl AudioBuffer {
     pub fn append_pcm(&mut self, buffer: &[f32]) {
         let having = self.append_pcm2(buffer);
         self.try_shrink(having);
-    }
-}
-
-// remotedisplay: the spec's limits for the speaker path (decision 0029): with more than
-// 100 ms waiting, the oldest goes, back to 40 ms, in whole frames. The playback writer
-// fades across the jump, as it does for upstream's own discards.
-#[cfg(not(target_os = "linux"))]
-impl AudioBuffer {
-    fn keep_short(&self, channels: usize) {
-        let channels = channels.max(1);
-        let samples = |ms: usize| self.1 * ms / 1000;
-        let mut lock = self.0.lock().unwrap();
-        let occupied = lock.occupied_len();
-        if occupied <= samples(jitter::MAX_MS) {
-            return;
-        }
-        let skip = (occupied - samples(jitter::TARGET_MS)) / channels * channels;
-        lock.skip(skip);
-        let generation = self.signal_discontinuity();
-        drop(lock);
-        hbb_common::throttled_log!(
-            audio_playback::AUDIO_PLAYBACK_LOG_INTERVAL,
-            debug,
-            "Audio buffer kept short: samples={skip}, generation={generation}"
-        );
     }
 }
 
@@ -2572,8 +2547,6 @@ impl AudioHandler {
                     }
                 };
                 self.audio_buffer.append_pcm(&buffer);
-                // remotedisplay: the spec's limits for the speaker path (decision 0029).
-                self.audio_buffer.keep_short(self.device_channel as usize);
             }
             #[cfg(target_os = "linux")]
             {
@@ -2611,10 +2584,6 @@ impl AudioHandler {
             audio_buffer,
             discontinuity_generation,
         )?;
-        // remotedisplay: after running dry, wait for 40 ms again (decision 0029).
-        playback_writer.refill_after_running_dry(
-            config.sample_rate.0 as usize * config.channels as usize * jitter::TARGET_MS / 1000,
-        );
         let playback_status = playback_writer.status.clone();
         let timeout = None;
         let stream = device.build_output_stream(
@@ -2868,6 +2837,7 @@ pub struct LoginConfigHandler {
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
+    login_method: login_method::LoginMethod,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
@@ -2915,9 +2885,6 @@ pub struct LoginConfigHandler {
     pub enable_trusted_devices: bool,
     pub record_state: bool,
     pub record_permission: bool,
-    // remotedisplay: the host key a direct session verified and the user accepted
-    // (host_key::confirm); the login proof is bound to it (decision 0041).
-    pub direct_host_key: Option<Vec<u8>>,
 }
 
 impl Deref for LoginConfigHandler {
@@ -2948,6 +2915,7 @@ impl LoginConfigHandler {
         adapter_luid: Option<i64>,
         shared_password: Option<String>,
         conn_token: Option<String>,
+        login_method: &str,
     ) {
         let mut id = id;
         if id.contains("@") {
@@ -2988,6 +2956,10 @@ impl LoginConfigHandler {
 
         self.id = id;
         self.conn_type = conn_type;
+        self.login_method = Default::default();
+        if !login_method.is_empty() && !self.set_login_method(login_method) {
+            log::warn!("Failed to initialize login method: {}", login_method);
+        }
         let config = self.load_config();
         self.remember = !config.password.is_empty();
         self.config = config;
@@ -3066,6 +3038,9 @@ impl LoginConfigHandler {
     /// Check if the client should auto login.
     /// Return password if the client should auto login, otherwise return empty string.
     pub fn should_auto_login(&self) -> String {
+        if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
+            return String::new();
+        }
         let l = self.lock_after_session_end.v;
         let a = !self.get_option("auto-login").is_empty();
         let p = self.get_option("os-password");
@@ -3697,30 +3672,18 @@ impl LoginConfigHandler {
             self.version = hbb_common::get_version_number(&pi.version);
         }
         self.features = pi.features.clone().into_option();
-        // remotedisplay: the host's engine id, when it sends one (1.0.13+), so the home
-        // groups this address with the host's other addresses by identity, not by name.
-        let machine_id = serde_json::from_str::<serde_json::Value>(&pi.platform_additions)
-            .ok()
-            .and_then(|v| Some(v.get("machine_id")?.as_str()?.to_owned()))
-            .unwrap_or_default();
         let serde = PeerInfoSerde {
             username: pi.username.clone(),
             hostname: pi.hostname.clone(),
             platform: pi.platform.clone(),
-            machine_id,
         };
         let mut config = self.load_config();
-        config.info = serde.clone();
-        // remotedisplay: the file may have gone since the pin was written (a recent-peers load
-        // drops files without peer info), and this write would leave the pin out.
-        if let Some(key) = self.direct_host_key.as_deref() {
-            config.host_key = crate::host_key::encode(key);
-        }
+        config.info = serde;
         let password = self.password.clone();
         let password0 = config.password.clone();
         let remember = self.remember;
         let hash = self.hash.clone();
-        if remember {
+        if remember && !self.skips_saved_password() {
             // remember is true: use PeerConfig password or ui login
             // not sync shared password to recent
             if !password.is_empty()
@@ -3730,7 +3693,7 @@ impl LoginConfigHandler {
                 config.password = password.clone();
                 log::debug!("remember password of {}", self.id);
             }
-        } else {
+        } else if !self.skips_saved_password() {
             if self.password_source.is_personal_ab(&password) {
                 // sync personal ab password to recent automatically
                 config.password = password.clone();
@@ -3757,7 +3720,8 @@ impl LoginConfigHandler {
         #[cfg(feature = "flutter")]
         {
             // sync connected password to personal ab automatically if it is not shared password
-            if !config.password.is_empty()
+            if !self.skips_saved_password()
+                && !config.password.is_empty()
                 && !self.password_source.is_shared_ab(&password, &hash)
                 && !self.password_source.is_personal_ab(&password)
             {
@@ -3791,57 +3755,8 @@ impl LoginConfigHandler {
         }
         // no matter if change, for update file time
         self.save_config(config);
-        self.spread_identity(&serde, &pi.platform_additions);
         self.supported_encoding = pi.encoding.clone().unwrap_or_default();
         log::info!("peer info supported_encoding:{:?}", self.supported_encoding);
-    }
-
-    /// remotedisplay: the host named its other (Tailscale) addresses in the login
-    /// response (`addrs`, see server/connection.rs): file them under this same identity,
-    /// so the home shows one computer even where discovery replies never arrive — an
-    /// address saved by an older server under the name the router gave it then, or one
-    /// never seen before. Identity only: a password belongs to its address and stays
-    /// where it is. A new file carries the platform, or `batch_peers` would drop it.
-    /// A host is not trusted about addresses already known to belong to another
-    /// machine (a file with a different engine id stays as it is).
-    fn spread_identity(&self, info: &PeerInfoSerde, platform_additions: &str) {
-        if info.machine_id.is_empty() || info.platform.is_empty() {
-            return;
-        }
-        let mut written = 0;
-        for addr in crate::lan::login_addrs(platform_additions, &self.id) {
-            let mut c = if PeerConfig::exists(&addr) {
-                PeerConfig::load(&addr)
-            } else {
-                PeerConfig::default()
-            };
-            if c.info == *info {
-                continue;
-            }
-            if !c.info.machine_id.is_empty() && c.info.machine_id != info.machine_id {
-                log::info!(
-                    "{}: not re-identifying {}, it belongs to {}",
-                    self.id,
-                    addr,
-                    c.info.machine_id
-                );
-                continue;
-            }
-            c.info = info.clone();
-            c.store(&addr);
-            written += 1;
-        }
-        if written > 0 {
-            log::info!(
-                "identity of {} filed under {} other address(es) the host advertised",
-                self.id,
-                written
-            );
-            // The refresh reads and decrypts every peer file: off this thread, which
-            // holds the session's config lock while handling the peer info.
-            #[cfg(feature = "flutter")]
-            std::thread::spawn(crate::flutter_ffi::main_load_recent_peers);
-        }
     }
 
     pub fn get_remote_dir(&self) -> String {
@@ -3958,6 +3873,9 @@ impl LoginConfigHandler {
             avatar,
             ..Default::default()
         };
+        if self.skips_saved_password() {
+            lr.password.clear();
+        }
         match self.conn_type {
             ConnType::FILE_TRANSFER => lr.set_file_transfer(FileTransfer {
                 dir: self.get_remote_dir(),
@@ -4100,17 +4018,6 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
-        // remotedisplay: recovery from a decoder stuck on an old picture size. When the
-        // captured display changes size without the decoder being recreated, a
-        // hardware decoder (D3D11VA, VideoToolbox) keeps handing out pictures of the
-        // old size and the renderer refuses every one of them ("width/height
-        // mismatch"): the picture freezes while input keeps working. After a second
-        // of consecutive refusals we ask the server for a fresh keyframe and recreate
-        // the decoder when it arrives (never before: a P-frame on a new decoder would
-        // count as a failed first frame and mark the codec unsupported).
-        let mut size_mismatch_since: Option<std::time::Instant> = None;
-        let mut reset_on_next_key_frame = false;
-        let mut last_size_mismatch_refresh: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
@@ -4152,18 +4059,6 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
-                            if format_changed {
-                                // handle_frame recreates the decoder for the new format.
-                                reset_on_next_key_frame = false;
-                                size_mismatch_since = None;
-                            } else if reset_on_next_key_frame && has_key_frame(&vf) {
-                                log::info!(
-                                    "display {display}: keyframe arrived, recreating the decoder stuck on the old picture size"
-                                );
-                                handler.reset(None);
-                                reset_on_next_key_frame = false;
-                                size_mismatch_since = None;
-                            }
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
                                     video_callback(
@@ -4172,30 +4067,6 @@ pub fn start_video_thread<F, T>(
                                         handler.texture.texture,
                                         pixelbuffer,
                                     );
-                                    if pixelbuffer {
-                                        let rejected =
-                                            session.ui_handler.rgba_size_mismatches(display);
-                                        if rejected == 0 {
-                                            size_mismatch_since = None;
-                                        } else if !reset_on_next_key_frame {
-                                            let since = *size_mismatch_since
-                                                .get_or_insert_with(std::time::Instant::now);
-                                            let cooled = last_size_mismatch_refresh
-                                                .map_or(true, |t| t.elapsed().as_secs() >= 5);
-                                            if rejected >= 5 && since.elapsed().as_secs() >= 1 && cooled {
-                                                log::warn!(
-                                                    "display {display}: {rejected} decoded frames of {}x{} refused for their size over {} ms: asking for a keyframe to recreate the decoder",
-                                                    handler.rgb.w,
-                                                    handler.rgb.h,
-                                                    since.elapsed().as_millis()
-                                                );
-                                                session.refresh_video(display as _);
-                                                reset_on_next_key_frame = true;
-                                                last_size_mismatch_refresh =
-                                                    Some(std::time::Instant::now());
-                                            }
-                                        }
-                                    }
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {
@@ -4257,8 +4128,6 @@ pub fn start_video_thread<F, T>(
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }
-                        reset_on_next_key_frame = false;
-                        size_mismatch_since = None;
                     }
                     MediaData::RecordScreen(start) => {
                         let id = session.lc.read().unwrap().id.clone();
@@ -4307,20 +4176,6 @@ pub fn start_audio_thread() -> MediaSender {
     audio_sender
 }
 
-/// remotedisplay: whether any encoded frame of this message is a keyframe (the point at
-/// which a decoder can be recreated without losing the picture).
-fn has_key_frame(vf: &VideoFrame) -> bool {
-    use base::message_proto::video_frame::Union;
-    match &vf.union {
-        Some(Union::Vp8s(f))
-        | Some(Union::Vp9s(f))
-        | Some(Union::Av1s(f))
-        | Some(Union::H264s(f))
-        | Some(Union::H265s(f)) => f.frames.iter().any(|f| f.key),
-        _ => false,
-    }
-}
-
 #[inline]
 fn fps_calculate(
     skip_beginning: &mut usize,
@@ -4367,26 +4222,6 @@ fn get_hwcodec_config() {
                     "Failed to get hwcodec config: {e:?}, elapsed: {:?}",
                     start.elapsed()
                 );
-                // remotedisplay: a client-only install runs no local server, so the
-                // config never arrived over IPC and every session decoded in software
-                // (an RTX 5070 sat idle). Run the check ourselves (it stores its
-                // result, see ipc::hwcodec_process) and give it a few seconds before
-                // the first decoder is created; later launches find the cached file.
-                #[cfg(windows)]
-                if scrap::codec::enable_hwcodec_option() && !scrap::hwcodec::config_ready() {
-                    scrap::hwcodec::start_check_process();
-                    for _ in 0..40 {
-                        std::thread::sleep(std::time::Duration::from_millis(250));
-                        if scrap::hwcodec::config_ready() {
-                            break;
-                        }
-                    }
-                    log::info!(
-                        "hwcodec config ready: {}, {:?} after the check was started",
-                        scrap::hwcodec::config_ready(),
-                        start.elapsed()
-                    );
-                }
             } else {
                 log::info!("{:?} used to get hwcodec config", start.elapsed());
             }
@@ -4895,20 +4730,6 @@ pub async fn handle_hash(
             lc.write().unwrap().password_source = Default::default();
         }
     }
-    // remotedisplay: the saved password of another address with this session's verified host
-    // key pinned: the same computer (decision 0041).
-    if password.is_empty() {
-        let borrowed = {
-            let lc = lc.read().unwrap();
-            lc.direct_host_key
-                .as_deref()
-                .and_then(|key| crate::host_key::borrowed_password(lc.get_id(), key))
-        };
-        if let Some(borrowed) = borrowed {
-            password = borrowed;
-            lc.write().unwrap().password_source = Default::default();
-        }
-    }
     // personal ab password
     if password.is_empty() {
         try_get_password_from_personal_ab(lc.clone(), &mut password);
@@ -4928,10 +4749,14 @@ pub async fn handle_hash(
 
     lc.write().unwrap().password = password.clone();
 
+    let request_approval = lc.read().unwrap().skips_saved_password();
+
     let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
     let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
     if is_terminal && is_terminal_admin {
-        if password.is_empty() {
+        if request_approval {
+            interface.msgbox("terminal-admin-login-request-approval", "", "", "");
+        } else if password.is_empty() {
             interface.msgbox("terminal-admin-login-password", "", "", "");
         } else {
             interface.msgbox("terminal-admin-login", "", "", "");
@@ -4942,12 +4767,25 @@ pub async fn handle_hash(
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
-        interface.msgbox("input-password", "Password Required", "", "");
+        if !request_approval {
+            interface.msgbox("input-password", "Password Required", "", "");
+        }
         Vec::new()
     } else {
-        let host_key = lc.read().unwrap().direct_host_key.clone();
-        crate::host_key::login_proof(&password, hash.challenge.as_bytes(), host_key.as_deref())
+        let mut hasher = Sha256::new();
+        hasher.update(&password);
+        hasher.update(&hash.challenge);
+        hasher.finalize()[..].into()
     };
+
+    if request_approval {
+        interface.msgbox(
+            "wait-remote-accept-nook",
+            "Prompt",
+            "Please wait for the remote side to accept your session request...",
+            "",
+        );
+    }
 
     if let Err(error) = send_login(
         lc.clone(),
@@ -5054,14 +4892,10 @@ pub async fn handle_login_from_ui(
         res[..].into()
     };
     lc.write().unwrap().password = hash_password.clone();
-    hash_password = {
-        let lc = lc.read().unwrap();
-        crate::host_key::login_proof(
-            &hash_password,
-            lc.hash.challenge.as_bytes(),
-            lc.direct_host_key.as_deref(),
-        )
-    };
+    let mut hasher2 = Sha256::new();
+    hasher2.update(&hash_password[..]);
+    hasher2.update(&lc.read().unwrap().hash.challenge);
+    hash_password = hasher2.finalize()[..].to_vec();
 
     send_login(
         lc.clone(),
@@ -5234,8 +5068,6 @@ pub enum Data {
     ResetDecoder(Option<usize>),
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
-    // remotedisplay: the Devices menu turns a forwarded device on or off.
-    DeviceForward(device_forward::Switch),
 }
 
 pub async fn confirm_insecure_connection(
@@ -5402,8 +5234,6 @@ lazy_static::lazy_static! {
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
     msgtype == "error"
         && title == "Connection Error"
-        // remotedisplay: the direct handshake's refusals are final (decision 0041).
-        && !crate::host_key::is_final_error(text)
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -5971,6 +5801,33 @@ mod webrtc_race_tests {
 #[cfg(test)]
 #[path = "client/tests/trusted_devices_tests.rs"]
 mod trusted_devices_tests;
+
+#[cfg(test)]
+mod auto_login_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_os_password_skips_auto_login_with_a_saved_password() {
+        let mut login = LoginConfigHandler::default();
+        login.config.lock_after_session_end.v = true;
+        let options = &mut login.config.options;
+        options.insert("auto-login".into(), "Y".into());
+        options.insert("os-password".into(), "saved".into());
+
+        let key = keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD;
+        let settings = &config::BUILTIN_SETTINGS;
+        let previous = settings.write().unwrap().insert(key.into(), "Y".into());
+        let hidden = login.should_auto_login();
+        settings.write().unwrap().remove(key);
+        let visible = login.should_auto_login();
+        if let Some(value) = previous {
+            settings.write().unwrap().insert(key.into(), value);
+        }
+
+        assert!(hidden.is_empty());
+        assert_eq!(visible, "saved");
+    }
+}
 
 #[cfg(test)]
 mod kx_tests {

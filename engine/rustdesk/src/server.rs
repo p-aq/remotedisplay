@@ -35,10 +35,6 @@ use video_service::VideoSource;
 use crate::ipc::Data;
 
 pub mod audio_service;
-// remotedisplay: camera and microphone forwarding on the host (device_forward.rs).
-pub mod device_forward;
-// remotedisplay: who is connected, by name, for the server app (session_names.rs).
-pub mod session_names;
 #[cfg(target_os = "windows")]
 pub mod terminal_helper;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -94,9 +90,7 @@ type ConnMap = HashMap<i32, ConnInner>;
 pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
-    // remotedisplay: from the direct listener: the encrypted, host-authenticated handshake of
-    // host_key, and a login bound to our key (decision 0041).
-    pub direct: bool,
+    pub is_kcp: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -225,15 +219,8 @@ pub async fn create_tcp_connection(
     meta: ConnectionMeta,
 ) -> ResultType<()> {
     let mut stream = stream;
-    // remotedisplay: the whitelist sees the source as it came (decision 0042).
-    let source = crate::host_key::source_for_whitelist(addr);
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
-    // remotedisplay: an address the whitelist leaves out gets nothing of a direct handshake
-    // (decision 0041).
-    if meta.direct && !crate::host_key::whitelisted(source) {
-        bail!("{} is not in the IP whitelist", addr.ip());
-    }
     let id = server.write().unwrap().get_new_id();
     // Admitted before the identity handshake, so a peer that stalls in it, or after it without
     // logging in, holds its place the whole time; an address over its share is turned away.
@@ -242,20 +229,25 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
-    let direct = meta.direct;
     tokio::select! {
-        handshake = async {
-            if direct {
-                crate::host_key::host_handshake(&mut stream).await
-            } else {
-                identity_handshake(&mut stream, secure).await
-            }
-        } => handshake?,
+        handshake = identity_handshake(&mut stream, secure) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        if let Ok(task) = Command::new("/usr/bin/caffeinate")
+            .arg("-u")
+            .arg("-t 5")
+            .spawn()
+        {
+            super::CHILD_PROCESS.lock().unwrap().push(task);
+        }
+        log::info!("wake up macos");
+    }
     Connection::start(
         addr,
         stream,
@@ -685,21 +677,36 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     });
 
     if is_server {
-        // remotedisplay: serverless, password-only and the powers' defaults, however the
-        // server was started (decision 0042).
-        #[cfg(all(target_os = "macos", not(feature = "flutter")))]
-        crate::host_policy::enforce_at_start();
-        crate::common::set_server_running(true);
-        std::thread::spawn(move || {
-            if let Err(err) = crate::ipc::start("") {
-                log::error!("Failed to start ipc: {}", err);
-                if crate::is_server() {
-                    log::error!("ipc is occupied by another process, try kill it");
-                    std::thread::spawn(stop_main_window_process).join().ok();
-                }
-                std::process::exit(-1);
+        #[cfg(windows)]
+        if !crate::is_server() {
+            if let Err(err) = start_gui_ipc().await {
+                log::error!("Local hosting unavailable: failed to start GUI IPC listener: {err:#}");
+                return;
             }
-        });
+        }
+        crate::common::set_server_running(true);
+        if !cfg!(windows) || crate::is_server() {
+            std::thread::spawn(move || {
+                if let Err(err) = crate::ipc::start("") {
+                    log::error!("Failed to start ipc: {}", err);
+                    if crate::is_server() {
+                        #[cfg(windows)]
+                        {
+                            const MAIN_IPC_STARTUP_GRACE: Duration = Duration::from_secs(1);
+                            // Give the GUI time to arrange its replacement before forced takeover.
+                            std::thread::sleep(MAIN_IPC_STARTUP_GRACE);
+                            match crate::ipc::start("") {
+                                Ok(()) => return,
+                                Err(err) => log::error!("Failed to retry ipc startup: {err}"),
+                            }
+                        }
+                        log::error!("ipc is occupied by another process, try kill it");
+                        std::thread::spawn(stop_main_window_process).join().ok();
+                    }
+                    std::process::exit(-1);
+                }
+            });
+        }
         // Warm the DRM availability cache before any client connects, so the first connection does
         // not race a cold `_drm` probe and ship an empty display list ("No displays" + retry).
         // X11 is skipped -- probing there makes the root service open DRM readers for a path this
@@ -766,19 +773,8 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                 crate::ipc::client_get_hwcodec_config_thread(0);
             }
             Err(err) => {
-                // remotedisplay: the client-only process (no_server) retries every second
-                // to sync config with a server that normally never appears; log it once.
-                static NO_SERVER_LOGGED: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                if !no_server || !NO_SERVER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
-                {
-                    log::info!("server not started: {err:?}, no_server: {no_server}");
-                }
+                log::info!("server not started: {err:?}, no_server: {no_server}");
                 if no_server {
-                    // remotedisplay: nobody else runs the hardware codec check for a
-                    // client-only process (once; the function is guarded).
-                    #[cfg(all(windows, feature = "hwcodec"))]
-                    scrap::hwcodec::start_check_process();
                     hbb_common::sleep(1.0).await;
                     std::thread::spawn(|| start_server(false, true));
                 } else {
@@ -788,6 +784,13 @@ pub async fn start_server(is_server: bool, no_server: bool) {
             }
         }
     }
+}
+
+#[cfg(windows)]
+async fn start_gui_ipc() -> ResultType<()> {
+    let incoming = crate::ipc::new_listener("").await?;
+    tokio::spawn(crate::ipc::start_with_listener("", incoming));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -865,16 +868,6 @@ async fn wait_initial_config_sync() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Sender<()>>) {
-    // remotedisplay: in serverless mode the engine only runs as a user LaunchAgent,
-    // without the root `--service` it would sync config with → 30 retries of
-    // "failed to connect to ipc_service" and 3s of waiting on startup, for nothing.
-    if hbb_common::config::Config::is_serverless_lan() {
-        if let Some(tx) = sync_done_tx {
-            let _ = tx.send(());
-        }
-        log::info!("serverless: config sync with ipc_service skipped");
-        return;
-    }
     let mut cfg0 = (Config::get(), Config2::get());
     let mut synced = false;
     let mut is_root_config_empty = false;
@@ -884,7 +877,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
     use hbb_common::sleep;
     for i in 1..=tries {
         sleep(i as f32 * CONFIG_SYNC_INTERVAL_SECS).await;
-        match crate::ipc::connect_trusted_device_service(1000).await {
+        match crate::ipc::connect_root_service(1000).await {
             Ok(mut conn) => {
                 if !synced {
                     if conn.send(&Data::SyncConfig(None)).await.is_ok() {
@@ -955,7 +948,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                         match conn.send(&Data::SyncConfig(Some(cfg.clone().into()))).await {
                             Err(e) => {
                                 log::error!("sync config to root failed: {}", e);
-                                match crate::ipc::connect_trusted_device_service(1000).await {
+                                match crate::ipc::connect_root_service(1000).await {
                                     Ok(mut _conn) => {
                                         conn = _conn;
                                         log::info!("reconnected to ipc_service");
@@ -995,9 +988,18 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn stop_main_window_process() {
+    const IPC_TIMEOUT_MS: u64 = 1_000;
     // this may also kill another --server process,
     // but --server usually can be auto restarted by --service, so it is ok
-    if let Ok(mut conn) = crate::ipc::connect(1000, "").await {
+    if let Ok(mut conn) = crate::ipc::connect(IPC_TIMEOUT_MS, "").await {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+            allow_err!(
+                conn.send_takeover_close(IPC_TIMEOUT_MS).await,
+                "Main IPC takeover failed"
+            );
+            return;
+        }
         conn.send(&crate::ipc::Data::Close).await.ok();
     }
     #[cfg(windows)]
@@ -1006,5 +1008,64 @@ pub async fn stop_main_window_process() {
         if let Err(e) = crate::platform::try_kill_rustdesk_main_window_process() {
             log::error!("kill failed: {}", e);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_gui_startup_tests {
+    use super::*;
+    use parity_tokio_ipc::{Endpoint, SecurityAttributes};
+    use std::{os::windows::io::AsRawHandle, process::Command};
+    use windows::Win32::{
+        Foundation::{HANDLE, WAIT_OBJECT_0},
+        System::Threading::WaitForSingleObject,
+    };
+
+    const CHILD_TEST: &str = "RUSTDESK_TEST_GUI_IPC_CHILD";
+    const CHILD_TIMEOUT_MS: u32 = 10_000;
+    // An unmatched test filter exits with zero without running the child assertions.
+    const CHILD_SUCCESS_EXIT_CODE: i32 = 42;
+
+    #[test]
+    fn windows_gui_survives_ipc_bind_failure() {
+        if std::env::var_os(CHILD_TEST).is_some() {
+            *hbb_common::config::APP_NAME.write().unwrap() =
+                format!("RustDesk-ipc-test-{}", std::process::id());
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _incoming = runtime.block_on(async {
+                let mut endpoint = Endpoint::new(Config::ipc_path(""));
+                endpoint
+                    .set_security_attributes(SecurityAttributes::allow_everyone_create().unwrap());
+                endpoint.incoming().unwrap()
+            });
+            start_server(true, false);
+            assert!(!crate::common::is_server_running());
+            std::process::exit(CHILD_SUCCESS_EXIT_CODE);
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server::windows_gui_startup_tests::windows_gui_survives_ipc_bind_failure",
+                "--nocapture",
+            ])
+            .env(CHILD_TEST, "1")
+            .spawn()
+            .unwrap();
+        let result =
+            unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), CHILD_TIMEOUT_MS) };
+        if result != WAIT_OBJECT_0 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("GUI IPC startup test timed out or failed to wait: {result:?}");
+        }
+        assert_eq!(
+            child.wait().unwrap().code(),
+            Some(CHILD_SUCCESS_EXIT_CODE),
+            "GUI subprocess did not complete the startup assertions"
+        );
     }
 }

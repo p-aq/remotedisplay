@@ -1744,12 +1744,6 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn job_progress(&self, id: i32, file_num: i32, speed: f64, finished_size: f64);
     fn adapt_size(&self);
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb);
-    /// remotedisplay: how many decoded frames of `display` in a row the renderer refused
-    /// because their size did not match the announced display size (0 once one is drawn).
-    /// The video thread uses it to recover a decoder stuck on an old picture size.
-    fn rgba_size_mismatches(&self, _display: usize) -> usize {
-        0
-    }
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard(&self, content: String);
@@ -1770,9 +1764,6 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn is_multi_ui_session(&self) -> bool;
     fn update_record_status(&self, start: bool);
     fn update_empty_dirs(&self, _res: ReadEmptyDirsResponse) {}
-    // remotedisplay: the forwarders' state for the Devices menu, as JSON
-    // (src/client/device_forward.rs, decision 0018). Only the Flutter UI shows it.
-    fn on_device_forward(&self, _state: &str) {}
     fn printer_request(&self, id: i32, path: String);
     fn handle_screenshot_resp(&self, sid: String, msg: String);
     fn handle_terminal_response(&self, response: TerminalResponse);
@@ -2042,6 +2033,12 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
                         }
                     }
                     Some(Data::Close) => {
+                        // Pass the close on before leaving: breaking alone drops the mappings
+                        // with this runtime before they ever see it, so no KCP tunnel could
+                        // tell its peer it is closing (see the wait below).
+                        for s in queues.values() {
+                            s.send(Data::Close).ok();
+                        }
                         break;
                     }
                     Some(d) => {
@@ -2073,6 +2070,8 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
             )
             .await;
         }
+        // Lets KCP tunnels tell their peers they are closing before this runtime is dropped.
+        crate::port_forward::wait_for_tunnel_close_reasons().await;
         return;
     }
     let mut remote = Remote::new(handler, receiver, sender);

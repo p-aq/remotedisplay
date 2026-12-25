@@ -9,8 +9,6 @@ use hbb_common::get_version_number;
 use hbb_common::protobuf::MessageField;
 use scrap::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicU64;
 
 // https://github.com/rustdesk/rustdesk/discussions/6042, avoiding dbus call
 
@@ -387,6 +385,7 @@ fn refresh_wayland_uinput_rect_if_changed() {
     }
     #[cfg(not(feature = "drm"))]
     let _ = live_changed;
+    let drm_capture = crate::platform::linux::drm_capture_enabled();
     // The remap corrects for per-display origin shifts; the uinput ABS range corrects for
     // the overall bounding box. Only enable the remap once the range matches the live
     // layout, otherwise moves would be remapped into a range the device is not yet using.
@@ -394,7 +393,7 @@ fn refresh_wayland_uinput_rect_if_changed() {
     // The check, the apply, what they record and the flag below run on the uinput apply thread,
     // in turn with the other paths; this loop waits for its answer.
     #[cfg(feature = "drm")]
-    if run_uinput_apply(move |rt| {
+    if drm_capture && run_uinput_apply(move |rt| {
         let mut range_ok = WAYLAND_UINPUT_RECT.lock().unwrap().rect == Some(rect);
         // The device already runs a range that fits this layout: the DRM calibration may measure.
         if range_ok {
@@ -447,8 +446,7 @@ fn refresh_wayland_uinput_rect_if_changed() {
             "Failed to check the uinput range: the uinput apply thread is gone"
         );
     }
-    #[cfg(not(feature = "drm"))]
-    {
+    if !drm_capture {
         let mut range_ok = WAYLAND_UINPUT_RECT.lock().unwrap().rect == Some(rect);
         if !range_ok {
             let (minx, maxx, miny, maxy) = rect;
@@ -498,27 +496,6 @@ fn refresh_wayland_uinput_rect_if_changed() {
 
 // https://github.com/rustdesk/rustdesk/pull/8537
 static TEMP_IGNORE_DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
-// remotedisplay (macOS): last display-topology hash we acted on, to ignore the spurious
-// reconfiguration notifications a hardware mirror emits ~1/s (see check_update_displays).
-#[cfg(target_os = "macos")]
-static LAST_TOPOLOGY_HASH: AtomicU64 = AtomicU64::new(0);
-
-// remotedisplay (macOS): virtual/physical per display id, answered from IOKit; cached until
-// the display topology changes (check_update_displays clears it).
-#[cfg(target_os = "macos")]
-lazy_static::lazy_static! {
-    static ref VIRTUAL_DISPLAY_CACHE: Mutex<HashMap<String, bool>> = Default::default();
-}
-
-#[cfg(target_os = "macos")]
-fn is_virtual_display_cached(name: &str) -> bool {
-    if let Some(v) = VIRTUAL_DISPLAY_CACHE.lock().unwrap().get(name) {
-        return *v;
-    }
-    let v = crate::platform::display_is_virtual(name);
-    VIRTUAL_DISPLAY_CACHE.lock().unwrap().insert(name.to_owned(), v);
-    v
-}
 
 #[derive(Default)]
 struct SyncDisplaysInfo {
@@ -709,7 +686,6 @@ fn check_get_displays_changed_msg() -> Option<Message> {
     get_displays_msg()
 }
 
-
 pub fn check_displays_changed() -> ResultType<()> {
     #[cfg(target_os = "linux")]
     {
@@ -740,6 +716,9 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
             Ok(())
         })?;
 
+        #[cfg(windows)]
+        crate::privacy_mode::check_privacy_mode();
+
         if let Some(msg_out) = check_get_displays_changed_msg() {
             sp.send(msg_out);
             log::info!("Displays changed");
@@ -765,12 +744,7 @@ pub(super) fn get_original_resolution(
     #[cfg(windows)]
     let is_rustdesk_virtual_display =
         crate::virtual_display_manager::rustdesk_idd::is_virtual_display(&display_name);
-    // remotedisplay/macOS: a virtual display (SimpleDisplay or any other app's) reports
-    // a "virtual" resolution (original 0x0) so the client's Fit may resize it; physical
-    // panels keep their real size and are never resized.
-    #[cfg(target_os = "macos")]
-    let is_rustdesk_virtual_display = is_virtual_display_cached(&display_name);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     let is_rustdesk_virtual_display = false;
     Some(if is_rustdesk_virtual_display {
         Resolution {
@@ -844,32 +818,6 @@ pub fn has_non_drm_backed_display() -> bool {
 // Display to DisplayInfo
 // The DisplayInfo is be sent to the peer.
 pub(super) fn check_update_displays(all: &Vec<Display>) {
-    // remotedisplay (macOS): with a hardware mirror active, macOS keeps firing display
-    // reconfiguration callbacks about once a second even when nothing changed, and the raw
-    // display list jitters (online flag, scale, ordering). That flips is_synced, which
-    // broadcasts "Displays changed" to the client, which replies with PeerInfo, which makes
-    // the server refresh the video service (OPTION_REFRESH -> SWITCH) — an endless
-    // restart-per-second storm that freezes the session. Gate on the topology hash
-    // (id/active/main/mirror/bounds/mode): if it did not change, the difference is spurious,
-    // so leave is_synced alone. Any real change (resolution, mirror on/off, plug/unplug,
-    // virtual create/destroy) flips the hash and is processed as before. Explicit resyncs
-    // (new subscriber, temp_ignore cleanup) set is_synced directly and are unaffected.
-    //
-    // The Retina capture flag is part of the key: RustDesk turns it off while two video
-    // services run (two clients on different displays, "all displays"), which changes
-    // every reported size (2x -> 1x pixels) without changing the topology. Gating on the
-    // topology alone left the list stale and the capturer/list mismatch restarted the
-    // video every second until the service was restarted.
-    #[cfg(target_os = "macos")]
-    {
-        let retina = *scrap::quartz::ENABLE_RETINA.lock().unwrap() as u64;
-        let h = crate::platform::display_topology_hash().wrapping_add(retina);
-        let prev = LAST_TOPOLOGY_HASH.swap(h, Ordering::Relaxed);
-        if prev == h && prev != 0 {
-            return;
-        }
-        VIRTUAL_DISPLAY_CACHE.lock().unwrap().clear();
-    }
     let _ = update_sync_displays(all);
 }
 
@@ -881,7 +829,8 @@ pub(super) fn check_update_displays(all: &Vec<Display>) {
 fn wayland_has_compositor() -> bool {
     #[cfg(feature = "drm")]
     {
-        !crate::platform::linux::is_login_screen_wayland_cached()
+        !crate::platform::linux::drm_capture_enabled()
+            || !crate::platform::linux::is_login_screen_wayland_cached()
     }
     #[cfg(not(feature = "drm"))]
     {
@@ -944,6 +893,38 @@ pub fn is_inited_msg() -> Option<Message> {
         return super::wayland::is_inited();
     }
     None
+}
+
+/// `update_get_sync_displays_on_login` for a login that owes the peer `is_inited_msg`'s message;
+/// `send_msg` delivers it, at once or, on Wayland with a restore token saved, only if the refresh
+/// is still waiting for the capture after `is_inited_msg_delay_ms`.
+pub async fn update_get_sync_displays_on_login_with_msg(
+    send_msg: impl std::future::Future<Output = ()>,
+) -> ResultType<(Vec<DisplayInfo>, usize)> {
+    #[cfg(target_os = "linux")]
+    let delay_ms = super::wayland::is_inited_msg_delay_ms();
+    #[cfg(not(target_os = "linux"))]
+    let delay_ms = 0;
+    late_unless_done(update_get_sync_displays_on_login(), delay_ms, send_msg).await
+}
+
+async fn late_unless_done<T>(
+    work: impl std::future::Future<Output = T>,
+    delay_ms: u64,
+    late: impl std::future::Future<Output = ()>,
+) -> T {
+    if delay_ms == 0 {
+        late.await;
+        return work.await;
+    }
+    tokio::pin!(work);
+    match timeout(delay_ms, &mut work).await {
+        Ok(res) => res,
+        Err(_) => {
+            late.await;
+            work.await
+        }
+    }
 }
 
 // Return the primary index with the refreshed list so login cannot mix display snapshots.
@@ -1078,6 +1059,47 @@ pub fn try_get_displays_(add_amyuni_headless: bool) -> ResultType<Vec<Display>> 
         }
     }
     Ok(displays)
+}
+
+#[cfg(test)]
+mod login_msg_tests {
+    use super::late_unless_done;
+    use hbb_common::tokio;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The restore token case: the capture comes up without anyone selecting a screen, so the peer
+    // is not told to go and select one.
+    #[tokio::test]
+    async fn the_message_is_dropped_when_the_work_ends_within_the_delay() {
+        let sent = AtomicBool::new(false);
+        let res = late_unless_done(async { 7 }, 60_000, async {
+            sent.store(true, Ordering::SeqCst);
+        })
+        .await;
+        assert_eq!(res, 7);
+        assert!(!sent.load(Ordering::SeqCst));
+    }
+
+    // The portal turned the token down and waits at its picker: the peer still gets the message.
+    #[tokio::test]
+    async fn the_message_goes_out_when_the_work_outlasts_the_delay() {
+        let (answer, picker) = tokio::sync::oneshot::channel::<()>();
+        let sent = AtomicBool::new(false);
+        let res = late_unless_done(
+            async {
+                picker.await.ok();
+                7
+            },
+            10,
+            async {
+                sent.store(true, Ordering::SeqCst);
+                answer.send(()).ok();
+            },
+        )
+        .await;
+        assert_eq!(res, 7);
+        assert!(sent.load(Ordering::SeqCst));
+    }
 }
 
 #[cfg(all(test, target_os = "linux", feature = "drm"))]

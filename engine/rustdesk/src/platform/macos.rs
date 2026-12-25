@@ -54,6 +54,7 @@ static PRIVILEGES_SCRIPTS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/src/platform/privileges_scripts");
 static mut LATEST_SEED: i32 = 0;
 const UPDATE_CLEANUP_FAILED_AFTER_COMMIT: &str = "UPDATE_CLEANUP_FAILED_AFTER_COMMIT";
+const UPDATE_DMG_FALLBACK: &str = "UPDATE_DMG_FALLBACK";
 // `kill -9` may not work without administrator privileges.
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
 // Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
@@ -67,10 +68,24 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set expected_sha256_q to quoted form of expected_sha256
 	    set expected_bundle_id_q to quoted form of expected_bundle_id
 
+	    set detach_dmg to "/usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null"
+	    set attach_dmg to "/usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null"
+	    if expected_sha256 is not "" then
+	        -- macOS 27.0 deprecates hdiutil; this is not diskutil's minimum supported version.
+	        -- Source: hdiutil(1), WHAT'S NEW: https://keith.github.io/xcode-man-pages/hdiutil.1.html
+	        set hdiutil_deprecated_macos_version to 27
+	        set macos_major to do shell script "set -e; macos_version=$(/usr/bin/sw_vers -productVersion); printf '%s' \"${macos_version%%.*}\""
+	        if (macos_major as integer) >= hdiutil_deprecated_macos_version then
+	            -- Preserve command-not-found status despite the parent shell's set -e.
+	            set detach_dmg to "( set +e; if /usr/sbin/diskutil eject force \"$dmg_mount\" >/dev/null; then exit 0; else detach_status=$?; fi; command_not_found=127; if [ \"$detach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & detach_dmg & "; else exit \"$detach_status\"; fi )"
+	            set attach_dmg to "( set +e; if /usr/sbin/diskutil image attach --readOnly --nobrowse --mountPoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; then exit 0; else attach_status=$?; fi; command_not_found=127; if [ \"$attach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & attach_dmg & "; else exit \"$attach_status\"; fi )"
+	        end if
+	    end if
+
 	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
 	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
 	    -- Rehash the root-owned copy in a clean environment before staging bytes.
-	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; /usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
+	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
 	    set validate_verified_app to "candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z " & expected_bundle_id_q & " ] || [ \"$candidate_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
 	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
 	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
@@ -80,7 +95,7 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set install_staged_bundle to "mv \"$temp_bundle\" " & app_bundle_q & "; bundle_swapped=1;"
 	    set restore_installed_owner to "if [ " & quoted form of restore_owner & " = '1' ]; then chown -R " & user_name_q & ":staff " & app_bundle_q & "; fi;"
 	    set rollback_bundle to "if [ \"${bundle_backed_up:-0}\" -eq 1 ]; then if [ ! -e \"$old_bundle\" ]; then rollback_status=1; elif ! rm -rf " & app_bundle_q & "; then rollback_status=1; elif ! mv \"$old_bundle\" " & app_bundle_q & "; then rollback_status=1; fi; elif [ \"${bundle_swapped:-0}\" -eq 1 ]; then rm -rf " & app_bundle_q & " || rollback_status=1; fi;"
-	    set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then /usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null 2>&1 || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then rm -rf \"$verified_dir\" || cleanup_status=1; fi;"
+	    set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then " & detach_dmg & " || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then rm -rf \"$verified_dir\" || cleanup_status=1; fi;"
 	    set rollback_update to "status=$?; trap - EXIT; set +e; cleanup_status=0; if [ \"${transaction_started:-0}\" -eq 1 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then rollback_status=0;" & rollback_bundle & "if [ \"$rollback_status\" -ne 0 ]; then status=1; fi; fi; if [ \"${rollback_status:-0}\" -eq 0 ]; then " & cleanup_verified & "fi; if [ \"$cleanup_status\" -ne 0 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then status=1; elif [ \"$cleanup_status\" -ne 0 ]; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi; exit \"$status\";"
 	    set commit_update to "transaction_committed=1; if ! rm -rf \"$old_bundle\"; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi;"
 	    set copy_files to prepare_swap_paths & cleanup_swap_paths & stage_bundle & protect_staged_bundle & "transaction_started=1;" & move_current_bundle & install_staged_bundle & restore_installed_owner & commit_update
@@ -117,9 +132,6 @@ extern "C" {
     fn majorVersion() -> u32;
     fn MacGetMode(display: u32, width: *mut u32, height: *mut u32) -> BOOL;
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
-    fn MacDisplayTopologyHash() -> u64;
-    fn MacDisplayIsVirtual(display: u32) -> bool;
-    fn MacSetNearestMode(display: u32, want_w: u32, want_h: u32, chosen_w: *mut u32, chosen_h: *mut u32) -> bool;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
 }
@@ -128,33 +140,12 @@ pub fn major_version() -> u32 {
     unsafe { majorVersion() }
 }
 
-// remotedisplay: fingerprint of the display topology (see MacDisplayTopologyHash in macos.mm).
-pub fn display_topology_hash() -> u64 {
-    unsafe { MacDisplayTopologyHash() }
-}
-
-/// remotedisplay: is this display (name = CGDirectDisplayID) a virtual one created by some
-/// app (SimpleDisplay, ...) rather than a physical panel? Only virtual displays may be
-/// resized from remote (see MacDisplayIsVirtual in macos.mm for the criterion).
-pub fn display_is_virtual(name: &str) -> bool {
-    name.parse::<u32>()
-        .map(|id| unsafe { MacDisplayIsVirtual(id) })
-        .unwrap_or(false)
-}
-
-/// remotedisplay: Fit for a virtual display. `width` x `height` are the client window's
-/// PIXELS; the mode whose pixel size best fills that window (aspect ratio first, then
-/// size) is chosen from what the display offers — an exact match when there is one. Returns
-/// the chosen pixel size.
-pub fn change_resolution_nearest(name: &str, width: usize, height: usize) -> ResultType<(u32, u32)> {
-    let display = name.parse::<u32>().map_err(|e| anyhow!(e))?;
-    let (mut w, mut h) = (0u32, 0u32);
-    let ok = unsafe { MacSetNearestMode(display, width as _, height as _, &mut w, &mut h) };
-    if !ok {
-        bail!("no usable mode on display {name} for {width}x{height}");
-    }
-    log::info!("fit on {name}: {width}x{height} px requested, {w}x{h} px chosen");
-    Ok((w, h))
+pub(crate) fn is_host_unreachable_error(err: &hbb_common::anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|err| err.raw_os_error() == Some(hbb_common::libc::EHOSTUNREACH))
+    })
 }
 
 pub fn is_process_trusted(prompt: bool) -> bool {
@@ -330,6 +321,9 @@ enum UpdateSource {
 fn log_update_cleanup_warning(output: &std::process::Output) {
     if String::from_utf8_lossy(&output.stdout).contains(UPDATE_CLEANUP_FAILED_AFTER_COMMIT) {
         log::warn!("Update committed, but temporary update cleanup failed");
+    }
+    if String::from_utf8_lossy(&output.stdout).contains(UPDATE_DMG_FALLBACK) {
+        log::warn!("/usr/sbin/diskutil not found; fell back to hdiutil for DMG operations");
     }
 }
 
@@ -695,47 +689,20 @@ fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
         if nreps == 0 {
             bail!("Get empty [NSImage representations]");
         }
-        // remotedisplay: pick the representation whose size in PIXELS matches
-        // the image's POINTS (the 1x variant). With a Retina/HiDPI display
-        // present (e.g. SimpleDisplay's virtual ultrawide), reps[0] can be
-        // the 2x variant: the loop below (which iterates in points) would only read the
-        // top-left quarter of the bitmap, and the cursor would reach the viewer
-        // distorted with its tip offset from the hotspot -> "miscalibrated
-        // clicks". If only scaled reps exist, sample using the factor.
-        let mut rep: id = msg_send![reps, objectAtIndex: 0];
-        for i in 0..nreps {
-            let r: id = msg_send![reps, objectAtIndex: i];
-            let pw: cocoa::foundation::NSInteger = msg_send![r, pixelsWide];
-            let ph: cocoa::foundation::NSInteger = msg_send![r, pixelsHigh];
-            if pw == size.width as cocoa::foundation::NSInteger
-                && ph == size.height as cocoa::foundation::NSInteger
-            {
-                rep = r;
-                break;
-            }
-        }
-        let rep_pw: cocoa::foundation::NSInteger = msg_send![rep, pixelsWide];
-        let rep_ph: cocoa::foundation::NSInteger = msg_send![rep, pixelsHigh];
-        let sx = if size.width > 0. {
-            rep_pw as f64 / size.width
-        } else {
-            1.
-        };
-        let sy = if size.height > 0. {
-            rep_ph as f64 / size.height
-        } else {
-            1.
-        };
+        let rep: id = msg_send![reps, objectAtIndex: 0];
+        /*
+        let n: id = msg_send![class!(NSNumber), numberWithFloat:1.0];
+        let props: id = msg_send![class!(NSDictionary), dictionaryWithObject:n forKey:NSString::alloc(nil).init_str("NSImageCompressionFactor")];
+        let image_data: id = msg_send![rep, representationUsingType:2 properties:props];
+        let () = msg_send![image_data, writeToFile:NSString::alloc(nil).init_str("cursor.jpg") atomically:0];
+        */
         let mut colors: Vec<u8> = Vec::new();
         colors.reserve((size.height * size.width) as usize * 4);
         // TIFF is rgb colorspace, no need to convert
         // let cs: id = msg_send![class!(NSColorSpace), sRGBColorSpace];
-        for y in 0..(size.height as i64) {
-            for x in 0..(size.width as i64) {
-                // center of the scaled texel (with a 1x rep, px == x, py == y)
-                let px = ((x as f64 + 0.5) * sx) as cocoa::foundation::NSInteger;
-                let py = ((y as f64 + 0.5) * sy) as cocoa::foundation::NSInteger;
-                let color: id = msg_send![rep, colorAtX:px y:py];
+        for y in 0..(size.height as _) {
+            for x in 0..(size.width as _) {
+                let color: id = msg_send![rep, colorAtX:x as cocoa::foundation::NSInteger y:y as cocoa::foundation::NSInteger];
                 // let color: id = msg_send![color, colorUsingColorSpace: cs];
                 if color == nil {
                     continue;
@@ -875,7 +842,7 @@ pub fn is_locked() -> bool {
         Ok(output) => {
             let output_str = String::from_utf8_lossy(&output.stdout);
             // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
-            // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
+            // I also check `"CGSSessionScreenIsLocked"=true` for better compatibility.
             output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
                 || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
         }
@@ -1074,6 +1041,11 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
             }
             Ok(output) => log_update_cleanup_warning(&output),
         }
+        if crate::common::is_server_running() {
+            // This process hosts the backend. A new GUI could reuse our IPC and
+            // skip starting its own backend, leaving it "Not ready" when we exit.
+            return relaunch_after_update_exit(&app_name);
+        }
     }
     match Command::new("open")
         .arg("-n")
@@ -1090,6 +1062,44 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
     }
     // leave open a little time
     std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(())
+}
+
+fn relaunch_after_update_exit(app_name: &str) -> ResultType<()> {
+    // The update caller cleans up and quits this GUI after we return. Waiting
+    // in a separate process lets that caller finish instead of blocking its exit.
+    // The shell's kill -0 only checks whether our PID exists; it does not kill us.
+    const RELAUNCH: &str = r#"
+poll_interval=0.1
+while /bin/kill -0 "$1" 2>/dev/null; do
+    /bin/sleep "$poll_interval"
+done
+if ! output=$(/usr/bin/open -n "$2" 2>&1); then
+    /usr/bin/logger -t "$0" "Failed to relaunch updated app: $output"
+    exit 1
+fi
+"#;
+    Command::new("/bin/sh")
+        .args(["-c", RELAUNCH, app_name])
+        .arg(std::process::id().to_string())
+        .arg(format!("/Applications/{}.app", app_name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Children normally inherit their parent's process group, allowing a
+        // supervisor to signal the whole group. If launchd cleans up the old
+        // app's group on exit, it could kill this helper before it runs `open`.
+        // Passing 0 creates a new group whose ID is the child's own PID, so
+        // cleanup of the old group does not affect the helper or its children.
+        // It remains our child; ordinary parent exit alone does not kill it.
+        .process_group(0)
+        .spawn()
+        .map_err(|err| {
+            anyhow!(
+                "The new version is installed, but automatic restart failed. Please quit and reopen the application. Error: {}",
+                err
+            )
+        })?;
     Ok(())
 }
 
@@ -2154,6 +2164,35 @@ pub(crate) fn get_bundle_id() -> Option<String> {
 }
 
 #[cfg(test)]
+mod network_error_tests {
+    use super::is_host_unreachable_error;
+    use hbb_common::{anyhow, libc, thiserror};
+    use std::io;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("transport error: {0}")]
+    struct TransportError(#[source] io::Error);
+
+    #[test]
+    fn host_unreachable_matches_direct_and_context_errors() {
+        for (code, expected) in [(libc::EHOSTUNREACH, true), (libc::ECONNREFUSED, false)] {
+            let err = anyhow::Error::new(io::Error::from_raw_os_error(code));
+            assert_eq!(is_host_unreachable_error(&err), expected);
+            assert_eq!(is_host_unreachable_error(&err.context("connect")), expected);
+        }
+    }
+
+    #[test]
+    fn host_unreachable_matches_nested_sources() {
+        for (code, expected) in [(libc::EHOSTUNREACH, true), (libc::ECONNREFUSED, false)] {
+            let err = anyhow::Error::new(TransportError(io::Error::from_raw_os_error(code)))
+                .context("connect");
+            assert_eq!(is_host_unreachable_error(&err), expected);
+        }
+    }
+}
+
+#[cfg(test)]
 mod update_tests {
     use super::*;
 
@@ -2229,31 +2268,5 @@ mod update_tests {
         }
 
         std::fs::remove_dir_all(test_dir).unwrap();
-    }
-}
-
-// ── remotedisplay: the Mac's own name ────────────────────────────────────────
-#[link(name = "SystemConfiguration", kind = "framework")]
-extern "C" {
-    fn SCDynamicStoreCopyLocalHostName(store: *const std::ffi::c_void) -> CFStringRef;
-}
-
-/// The Mac's LocalHostName ("Samuels-Mac-Studio", the Bonjour name from Sharing
-/// settings): the one hostname that does not change with the network the Mac is on.
-/// `None` when the system has none configured.
-pub fn local_hostname() -> Option<String> {
-    use core_foundation::{base::TCFType, string::CFString};
-    unsafe {
-        let s = SCDynamicStoreCopyLocalHostName(std::ptr::null());
-        if s.is_null() {
-            return None;
-        }
-        let name = CFString::wrap_under_create_rule(s).to_string();
-        let name = name.trim();
-        if name.is_empty() {
-            None
-        } else {
-            Some(name.to_owned())
-        }
     }
 }

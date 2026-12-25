@@ -476,7 +476,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // osPassword
-  if (isDefaultConn && perms['keyboard'] != false) {
+  if (isDefaultConn &&
+      perms['keyboard'] != false &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y') {
     v.add(
       TTextMenu(
         child: Row(children: [
@@ -501,7 +503,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // paste
   if (isDefaultConn &&
       pi.platform != kPeerPlatformAndroid &&
-      perms['keyboard'] != false) {
+      perms['keyboard'] != false &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarSendClipboardKeystrokes) !=
+          'Y') {
     v.add(TTextMenu(
         child: Text(translate('Send clipboard keystrokes')),
         onPressed: () async {
@@ -579,6 +583,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       bool isTerminal = false}) {
     final connToken = bind.sessionGetConnToken(sessionId: ffi.sessionId);
     connect(context, id,
+        loginMethod: bind.sessionGetCommonSync(
+                sessionId: ffi.sessionId, key: 'login_method', param: '') ??
+            '',
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,
@@ -592,21 +599,30 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           child: Text(translate('Transfer file')),
           onPressed: () => connectWithToken(isFileTransfer: true)),
     );
-    v.add(
-      TTextMenu(
-          child: Text(translate('View camera')),
-          onPressed: () => connectWithToken(isViewCamera: true)),
-    );
-    v.add(
-      TTextMenu(
-          child: Text('${translate('Terminal')} (beta)'),
-          onPressed: () => connectWithToken(isTerminal: true)),
-    );
-    v.add(
-      TTextMenu(
-          child: Text(translate('TCP tunneling')),
-          onPressed: () => connectWithToken(isTcpTunneling: true)),
-    );
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y' &&
+        !isViewCameraMenuHidden()) {
+      v.add(
+        TTextMenu(
+            child: Text(translate('View camera')),
+            onPressed: () => connectWithToken(isViewCamera: true)),
+      );
+    }
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y' &&
+        !isTerminalMenuHidden()) {
+      v.add(
+        TTextMenu(
+            child: Text('${translate('Terminal')} (beta)'),
+            onPressed: () => connectWithToken(isTerminal: true)),
+      );
+    }
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTcpTunneling) != 'Y' &&
+        !isTcpTunnelingMenuHidden()) {
+      v.add(
+        TTextMenu(
+            child: Text(translate('TCP tunneling')),
+            onPressed: () => connectWithToken(isTcpTunneling: true)),
+      );
+    }
   }
   // note
   if (isDefaultConn && !bind.isDisableAccount()) {
@@ -694,6 +710,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       ffiModel.keyboard &&
       pi.platform != kPeerPlatformAndroid &&
       versionCmp(pi.version, '1.2.0') >= 0 &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarSwitchSides) != 'Y' &&
       bind.peerGetSessionsCount(id: id, connType: ffi.connType.index) == 1) {
     v.add(TTextMenu(
         child: Text(translate('Switch Sides')),
@@ -736,7 +753,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // to-do:
   // 1. Web desktop
   // 2. Mobile, copy the image to the clipboard
-  if ((isDefaultConn || ffi.connType == ConnType.viewCamera) && isDesktop) {
+  if ((isDefaultConn || ffi.connType == ConnType.viewCamera) &&
+      isDesktop &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarScreenshot) != 'Y') {
     final isScreenshotSupported = bind.sessionGetCommonSync(
         sessionId: sessionId, key: 'is_screenshot_supported', param: '');
     if ('true' == isScreenshotSupported) {
@@ -1166,6 +1185,21 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('Show displays as individual windows'))));
   }
 
+  final isMultiScreens = !isWeb && (await getScreenRectList()).length > 1;
+  if (pi.isSupportMultiDisplay && isMultiScreens) {
+    final value = bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+            sessionId: ffi.sessionId) ==
+        'Y';
+    v.add(TToggleMenu(
+        value: value,
+        onChanged: (value) {
+          if (value == null) return;
+          bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
+              sessionId: sessionId, value: value ? 'Y' : 'N');
+        },
+        child: Text(translate('Use all my displays for the remote session'))));
+  }
+
   // 444
   final codec_format = ffi.qualityMonitorModel.data.codecFormat;
   if (versionCmp(pi.version, "1.2.4") >= 0 &&
@@ -1184,12 +1218,16 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('True color (4:4:4)'))));
   }
 
-  if (isDefaultConn && isMobile) {
+  final showMobileKeyboardSettings = isDefaultConn &&
+      isMobile &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
+          'Y';
+  if (showMobileKeyboardSettings) {
     v.addAll(toolbarKeyboardToggles(ffi));
   }
 
   // view mode (mobile only, desktop is in keyboard menu)
-  if (isDefaultConn && isMobile && versionCmp(pi.version, '1.2.0') >= 0) {
+  if (showMobileKeyboardSettings && versionCmp(pi.version, '1.2.0') >= 0) {
     v.add(TToggleMenu(
         value: ffiModel.viewOnly,
         onChanged: (value) async {
@@ -1444,10 +1482,6 @@ void registerToolbarShortcuts(BuildContext context, String id, FFI ffi) {
 }
 
 bool showVirtualDisplayMenu(FFI ffi) {
-  // remotedisplay: macOS hosts with CGVirtualDisplay support
-  if (ffi.ffiModel.pi.platform == kPeerPlatformMacOS) {
-    return ffi.ffiModel.pi.isMacVirtualDisplaySupported;
-  }
   if (ffi.ffiModel.pi.platform != kPeerPlatformWindows) {
     return false;
   }
@@ -1467,85 +1501,6 @@ List<Widget> getVirtualDisplayMenuChildren(
   }
   final pi = ffi.ffiModel.pi;
   final privacyModeState = PrivacyModeState.find(id);
-  // remotedisplay: macOS hosts (CGVirtualDisplay)
-  if (pi.platform == kPeerPlatformMacOS) {
-    final virtualDisplays = pi.macVirtualDisplays;
-    // The dynamic main uses its own virtual: don't count it as "extra".
-    final extraCount =
-        pi.macDynamicMainActive && virtualDisplays.isNotEmpty
-            ? virtualDisplays.length - 1
-            : virtualDisplays.length;
-    return [
-      // Case 1: the main monitor becomes dynamic (mirrored onto a
-      // virtual display that can be resized on the fly).
-      Obx(() => CkbMenuButton(
-            value: pi.macDynamicMainActive,
-            onChanged: privacyModeState.isNotEmpty
-                ? null
-                : (bool? value) async {
-                    if (value != null) {
-                      bind.sessionToggleVirtualDisplay(
-                          sessionId: ffi.sessionId,
-                          index: kMacDynamicMainIndex,
-                          on: value);
-                      // dynamic main implies following the window: turn on
-                      // dynamic resolution and apply it once the display switch
-                      // settles on the host.
-                      ffi.ffiModel.dynamicResolution.value = value;
-                      if (value) {
-                        Future.delayed(const Duration(seconds: 2), () {
-                          ffi.ffiModel.applyDynamicResolution();
-                        });
-                      }
-                      clickCallBack?.call();
-                    }
-                  },
-            child: Text(translate('Dynamic main display')),
-            ffi: ffi,
-          )),
-      Divider(),
-      // Case 2: extra virtual displays that extend the desktop.
-      Obx(() => Row(
-            children: [
-              TextButton(
-                onPressed: privacyModeState.isNotEmpty || extraCount == 0
-                    ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: false);
-                        clickCallBack?.call();
-                      },
-                child: Icon(Icons.remove),
-              ),
-              Text(extraCount.toString()),
-              TextButton(
-                onPressed: privacyModeState.isNotEmpty
-                    ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: true);
-                        clickCallBack?.call();
-                      },
-                child: Icon(Icons.add),
-              ),
-            ],
-          )),
-      Divider(),
-      Obx(() => MenuButton(
-            onPressed: privacyModeState.isNotEmpty
-                ? null
-                : () {
-                    bind.sessionToggleVirtualDisplay(
-                        sessionId: ffi.sessionId,
-                        index: kAllVirtualDisplay,
-                        on: false);
-                    clickCallBack?.call();
-                  },
-            ffi: ffi,
-            child: Text(translate('Plug out all')),
-          )),
-    ];
-  }
   if (pi.isRustDeskIdd) {
     final virtualDisplays = ffi.ffiModel.pi.RustDeskVirtualDisplays;
     final children = <Widget>[];

@@ -41,6 +41,8 @@ lazy_static::lazy_static! {
 }
 
 fn initialize(app_dir: &str, custom_client_config: &str) {
+    // On mobile `global_init` below comes after the custom client's signature is verified.
+    crate::common::init_sodium();
     flutter::async_tasks::start_flutter_async_runner();
     // `APP_DIR` is set in `main_get_data_dir_ios()` on iOS.
     #[cfg(not(target_os = "ios"))]
@@ -72,11 +74,7 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
     #[cfg(target_os = "ios")]
     {
         use hbb_common::env_logger::*;
-        // remotedisplay: try_init instead of init_from_env — the 2nd Flutter engine
-        // (the iPad's external-monitor view) re-enters here, and init_from_env
-        // panics if the process's logger is already initialized.
-        let _ = Builder::from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "debug"))
-            .try_init();
+        init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "debug"));
         crate::common::test_nat_type();
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -164,6 +162,7 @@ pub fn session_add_sync(
     password: String,
     is_shared_password: bool,
     conn_token: Option<String>,
+    login_method: String,
 ) -> SyncReturn<String> {
     let add_res = session_add(
         &session_id,
@@ -178,6 +177,7 @@ pub fn session_add_sync(
         password,
         is_shared_password,
         conn_token,
+        &login_method,
     );
     // We can't put the remove call together with `std::env::var("IS_TERMINAL_ADMIN")`.
     // Because there are some `bail!` in `session_add()`, we must make sure `IS_TERMINAL_ADMIN` is removed at last.
@@ -307,6 +307,7 @@ pub fn will_session_close_close_session(session_id: SessionID) -> SyncReturn<boo
 
 pub fn session_close(session_id: SessionID) {
     if let Some(session) = sessions::remove_session_by_session_id(&session_id) {
+        sessions::close_other_connections_on_remote_desktop_window_close(&session);
         crate::keyboard::shortcuts::clear_session_state(&session_id);
         // `release_remote_keys` is not required for mobile platforms in common cases.
         // But we still call it to make the code more stable.
@@ -1600,7 +1601,6 @@ pub fn main_load_fav_peers() {
                             username: d.username.clone(),
                             hostname: d.hostname.clone(),
                             platform: d.platform.clone(),
-                            machine_id: d.machine_id.clone(),
                         },
                         ..Default::default()
                     },
@@ -1620,20 +1620,12 @@ pub fn main_load_fav_peers() {
 }
 
 pub fn main_load_lan_peers() {
-    // remotedisplay: the tally of the discovery run rides along (lan::discovery_stats),
-    // so the home can tell when replies never arrive. Same event, one more key.
-    let (run, replies, port_hits, done) = crate::lan::discovery_stats();
-    let discovery = serde_json::json!({
-        "run": run, "replies": replies, "port_hits": port_hits, "done": done
-    })
-    .to_string();
     let data = HashMap::from([
         ("name", "load_lan_peers".to_owned()),
         (
             "peers",
             serde_json::to_string(&get_lan_peers()).unwrap_or_default(),
         ),
-        ("discovery", discovery),
     ]);
     let _res = flutter::push_global_event(
         flutter::APP_TYPE_MAIN,
@@ -1788,33 +1780,6 @@ pub fn session_close_voice_call(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.close_voice_call();
     }
-}
-
-// remotedisplay: the Devices menu's calls (src/client/device_forward.rs, decision 0018).
-// The forwarders' state reaches the menu as the `rd_device_forward` session event.
-pub fn session_set_device_forward(session_id: SessionID, kind: String, on: bool, device: String) {
-    let Some(switch) = crate::client::device_forward::ui::switch(&kind, on, &device) else {
-        return;
-    };
-    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        crate::client::Interface::send(&*session, crate::client::Data::DeviceForward(switch));
-    }
-}
-
-pub fn main_list_cameras() -> SyncReturn<String> {
-    SyncReturn(crate::client::device_forward::ui::cameras())
-}
-
-pub fn main_list_microphones() -> SyncReturn<String> {
-    SyncReturn(crate::client::device_forward::ui::microphones())
-}
-
-pub fn main_get_capture_permission(kind: String) -> SyncReturn<String> {
-    SyncReturn(crate::client::device_forward::ui::permission(&kind))
-}
-
-pub fn main_request_capture_permission(kind: String) -> bool {
-    crate::client::device_forward::ui::request_permission(&kind)
 }
 
 pub fn session_get_conn_token(session_id: SessionID) -> SyncReturn<Option<String>> {
@@ -2652,17 +2617,6 @@ pub fn is_support_multi_ui_session(version: String) -> SyncReturn<bool> {
     SyncReturn(crate::common::is_support_multi_ui_session(&version))
 }
 
-pub fn is_selinux_enforcing() -> SyncReturn<bool> {
-    #[cfg(target_os = "linux")]
-    {
-        SyncReturn(crate::platform::linux::is_selinux_enforcing())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        SyncReturn(false)
-    }
-}
-
 pub fn main_default_privacy_mode_impl() -> SyncReturn<String> {
     SyncReturn(crate::privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.to_owned())
 }
@@ -2815,6 +2769,12 @@ pub fn main_get_common(key: String) -> String {
         #[cfg(target_os = "windows")]
         return crate::platform::is_win_10_or_greater().to_string();
         #[cfg(not(target_os = "windows"))]
+        return false.to_string();
+    } else if key == "is-drm-capture-supported" {
+        // The bundled libdrmtap may not load (a glibc older than its build): then DRM cannot work.
+        #[cfg(all(target_os = "linux", feature = "drm"))]
+        return scrap::drmtap_dl::get().is_some().to_string();
+        #[cfg(not(all(target_os = "linux", feature = "drm")))]
         return false.to_string();
     } else if key == "transfer-job-id" {
         return base::fs::get_next_job_id().to_string();
@@ -3074,11 +3034,6 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             s.continue_insecure_connection(value == "Y");
             return;
         }
-        // remotedisplay: the answer to a host key prompt (host_key::confirm).
-        if key == crate::host_key::ANSWER_KEY {
-            s.continue_insecure_connection(value == "Y");
-            return;
-        }
     }
 }
 
@@ -3098,6 +3053,8 @@ pub fn session_get_common(
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
         let v = if key == "is_screenshot_supported" {
             s.is_screenshot_supported().to_string()
+        } else if key == "login_method" {
+            s.lc.read().unwrap().get_login_method().to_owned()
         } else {
             "".to_owned()
         };
@@ -3128,6 +3085,8 @@ pub mod server_side {
         custom_client_config: JString,
     ) {
         log::debug!("startServer from jvm");
+        // Started at boot, the service runs without the Flutter side and its `initialize`.
+        crate::common::init_sodium();
         let mut env = env;
         if let Ok(app_dir) = env.get_string(&app_dir) {
             *config::APP_DIR.write().unwrap() = app_dir.into();
@@ -3226,5 +3185,23 @@ pub mod server_side {
         _class: JClass,
     ) -> jboolean {
         jboolean::from(crate::server::is_clipboard_service_ok())
+    }
+
+    /// Keeps `enable-keyboard` in step with InputService when the Flutter UI is not running.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setInputServiceOpen(
+        _env: JNIEnv,
+        _class: JClass,
+        open: jboolean,
+    ) {
+        // Config must not load before startServer sets APP_DIR; MainService syncs again after it.
+        if config::APP_DIR.read().unwrap().is_empty() {
+            return;
+        }
+        let key = super::keys::OPTION_ENABLE_KEYBOARD;
+        let value = if open == 0 { "N" } else { "Y" };
+        if let Err(e) = super::main_set_option(key.to_owned(), value.to_owned()) {
+            log::error!("Failed to sync input service state: {}", e);
+        }
     }
 }

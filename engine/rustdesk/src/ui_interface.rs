@@ -255,6 +255,10 @@ pub fn get_builtin_option(key: &str) -> String {
 
 #[inline]
 pub fn set_local_option(key: String, value: String) {
+    #[cfg(windows)]
+    if key == keys::OPTION_ALLOW_UNICODE_INPUT {
+        crate::keyboard::client::set_unicode_input_enabled(value == "Y");
+    }
     LocalConfig::set_option(key.clone(), value);
 }
 
@@ -335,22 +339,6 @@ pub fn set_peer_flutter_option(id: String, name: String, value: String) {
 #[inline]
 pub fn set_peer_option(id: String, name: String, value: String) {
     let mut c = PeerConfig::load(&id);
-    // remotedisplay: virtual option. The client groups the addresses (LAN, Tailscale) of
-    // one machine; the saved password lives per address. `rd-copy-password-from = <other
-    // address>` copies it so the other route connects with one tap too (same machine, same
-    // salt, so the stored hash is valid for both). Nothing is stored under this name. Only
-    // between addresses with the same host key pinned: a claimed id proves nothing
-    // (decision 0041).
-    if name == "rd-copy-password-from" {
-        if !value.is_empty() && value != id {
-            let from = PeerConfig::load(&value);
-            if !from.password.is_empty() && crate::host_key::may_lend(&from, &c) {
-                c.password = from.password;
-                c.store(&id);
-            }
-        }
-        return;
-    }
     if value.is_empty() {
         c.options.remove(&name);
     } else {
@@ -763,7 +751,9 @@ pub fn is_can_screen_recording(_prompt: bool) -> bool {
 pub fn is_installed_daemon(_prompt: bool) -> bool {
     #[cfg(target_os = "macos")]
     return crate::platform::macos::is_installed_daemon(_prompt);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return crate::platform::windows::is_installed_daemon();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return true;
 }
 
@@ -857,10 +847,6 @@ pub fn peer_to_map(id: String, p: PeerConfig) -> HashMap<&'static str, String> {
         ("username", p.info.username.clone()),
         ("hostname", p.info.hostname.clone()),
         ("platform", p.info.platform.clone()),
-        ("machine_id", p.info.machine_id.clone()),
-        // remotedisplay: the fingerprint of the host key pinned for this address, the only
-        // identity the home lends a saved password by (decision 0041).
-        ("host_key", crate::host_key::pinned_fingerprint(&p.host_key)),
         (
             "alias",
             p.options.get("alias").unwrap_or(&"".to_owned()).to_owned(),
@@ -888,9 +874,6 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
                 ("username", peer.username.clone()),
                 ("hostname", peer.hostname.clone()),
                 ("platform", peer.platform.clone()),
-                // remotedisplay: identity and whether this scan found the address
-                ("machine_id", peer.machine_id.clone()),
-                ("online", peer.online.to_string()),
             ])
         })
         .collect()

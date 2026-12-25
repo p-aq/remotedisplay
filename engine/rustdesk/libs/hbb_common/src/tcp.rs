@@ -121,16 +121,20 @@ impl FramedStream {
         local_addr: Option<SocketAddr>,
         ms_timeout: u64,
     ) -> ResultType<Self> {
+        let mut last_error = None;
         for remote_addr in lookup_host(&remote_addr).await? {
             let local = if let Some(addr) = local_addr {
                 addr
             } else {
                 crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4())
             };
-            if let Ok(socket) = new_socket(local, true) {
-                if let Ok(Ok(stream)) =
-                    super::timeout(ms_timeout, socket.connect(remote_addr)).await
-                {
+            let result: ResultType<_> = async {
+                let socket = new_socket(local, true)?;
+                Ok(super::timeout(ms_timeout, socket.connect(remote_addr)).await??)
+            }
+            .await;
+            match result {
+                Ok(stream) => {
                     stream.set_nodelay(true).ok();
                     let addr = stream.local_addr()?;
                     return Ok(Self(
@@ -140,7 +144,12 @@ impl FramedStream {
                         0,
                     ));
                 }
+                Err(err) => last_error = Some(err),
             }
+        }
+        if let Some(err) = last_error {
+            let message = format!("Failed to connect to {remote_addr}: {err}");
+            return Err(err.context(message));
         }
         bail!(format!("Failed to connect to {remote_addr}"));
     }
@@ -268,13 +277,13 @@ pub async fn new_listener<T: ToSocketAddrs>(addr: T, reuse: bool) -> ResultType<
     }
 }
 
-// remotedisplay: no SO_REUSEPORT on the direct listener, so another program can't bind the
-// port beside it and take its connections (decision 0041). SO_REUSEADDR stays: it only lets
-// a restart bind while old connections linger.
 pub async fn listen_any(port: u16) -> ResultType<TcpListener> {
     if let Ok(mut socket) = TcpSocket::new_v6() {
         #[cfg(unix)]
         {
+            // illumos has no support for SO_REUSEPORT
+            #[cfg(not(target_os = "illumos"))]
+            socket.set_reuseport(true).ok();
             socket.set_reuseaddr(true).ok();
             use std::os::unix::io::{FromRawFd, IntoRawFd};
             let raw_fd = socket.into_raw_fd();
@@ -299,11 +308,11 @@ pub async fn listen_any(port: u16) -> ResultType<TcpListener> {
             }
         }
     }
-    let socket = TcpSocket::new_v4()?;
-    #[cfg(unix)]
-    socket.set_reuseaddr(true).ok();
-    socket.bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))?;
-    Ok(socket.listen(DEFAULT_BACKLOG)?)
+    Ok(new_socket(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+        true,
+    )?
+    .listen(DEFAULT_BACKLOG)?)
 }
 
 impl Unpin for DynTcpStream {}

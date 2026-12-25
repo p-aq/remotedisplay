@@ -54,7 +54,7 @@ const CONFIG_STORE_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
 #[cfg(target_os = "macos")]
 lazy_static::lazy_static! {
-    pub static ref ORG: RwLock<String> = RwLock::new("".to_owned()); // remotedisplay: no org -> ~/Library/Preferences/RemoteDisplayMC
+    pub static ref ORG: RwLock<String> = RwLock::new("com.carriez".to_owned());
 }
 
 type Size = (i32, i32, i32, i32);
@@ -68,7 +68,7 @@ lazy_static::lazy_static! {
     static ref ONLINE: Mutex<HashMap<String, i64>> = Default::default();
     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
-    pub static ref APP_NAME: RwLock<String> = RwLock::new("RemoteDisplayMC".to_owned()); // remotedisplay: app/config/log name
+    pub static ref APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned());
     static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
@@ -113,8 +113,8 @@ const CHARS: &[char] = &[
     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
 ];
 
-pub const RENDEZVOUS_SERVERS: &[&str] = &["127.0.0.1"];
-pub const RS_PUB_KEY: &str = "";
+pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];
+pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
 
 pub const RENDEZVOUS_PORT: i32 = 21116;
 pub const RELAY_PORT: i32 = 21117;
@@ -275,10 +275,6 @@ pub struct PeerConfig {
     pub password: Vec<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trusted_device_v2: String,
-    // remotedisplay: the host key pinned for this address at the first direct session
-    // (base64 of its ed25519 public key; decision 0041). Empty until then.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub host_key: String,
     #[serde(default, deserialize_with = "deserialize_size")]
     pub size: Size,
     #[serde(default, deserialize_with = "deserialize_size")]
@@ -342,8 +338,8 @@ pub struct PeerConfig {
     #[serde(flatten)]
     pub follow_remote_window: FollowRemoteWindow,
     #[serde(
-        default,
-        deserialize_with = "deserialize_string",
+        default = "PeerConfig::default_keyboard_mode",
+        deserialize_with = "PeerConfig::deserialize_keyboard_mode",
         skip_serializing_if = "String::is_empty"
     )]
     pub keyboard_mode: String,
@@ -407,7 +403,6 @@ impl Default for PeerConfig {
         Self {
             password: Default::default(),
             trusted_device_v2: Default::default(),
-            host_key: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -429,7 +424,7 @@ impl Default for PeerConfig {
             show_quality_monitor: Default::default(),
             follow_remote_cursor: Default::default(),
             follow_remote_window: Default::default(),
-            keyboard_mode: Default::default(),
+            keyboard_mode: Self::default_keyboard_mode(),
             view_only: Default::default(),
             show_my_cursor: Default::default(),
             reverse_mouse_wheel: Self::default_reverse_mouse_wheel(),
@@ -455,12 +450,6 @@ pub struct PeerInfoSerde {
     pub hostname: String,
     #[serde(default, deserialize_with = "deserialize_string")]
     pub platform: String,
-    // remotedisplay: the host's own engine id, stable across address and hostname
-    // changes; the client files this address under the same machine as the host's
-    // other addresses by it. Empty for hosts that predate it (a default, so older
-    // peer files still load).
-    #[serde(default, deserialize_with = "deserialize_string")]
-    pub machine_id: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
@@ -650,6 +639,28 @@ impl Config2 {
         *lock = cfg;
         lock.store();
         true
+    }
+
+    /// Replaces the configuration while keeping each preserved key's stored value or absence.
+    pub fn set_preserving_keys(mut incoming: Self, preserved_keys: &[&str]) -> bool {
+        let mut current = CONFIG2.write().unwrap();
+        current.preserve_keys(&mut incoming.options, preserved_keys);
+        if *current == incoming {
+            return false;
+        }
+        *current = incoming;
+        current.store();
+        true
+    }
+
+    fn preserve_keys(&self, options: &mut HashMap<String, String>, preserved_keys: &[&str]) {
+        for &key in preserved_keys {
+            if let Some(value) = self.options.get(key) {
+                options.insert(key.to_owned(), value.clone());
+            } else {
+                options.remove(key);
+            }
+        }
     }
 }
 
@@ -1080,18 +1091,6 @@ impl Config {
         rendezvous_server
     }
 
-    /// remotedisplay: serverless/LAN mode = all configured rendezvous servers are loopback.
-    pub fn is_serverless_lan() -> bool {
-        let servers = Self::get_rendezvous_servers();
-        if servers.is_empty() {
-            return true;
-        }
-        servers.iter().all(|h| {
-            let host = h.split(':').next().unwrap_or(h.as_str());
-            host == "127.0.0.1" || host == "localhost" || host == "::1"
-        })
-    }
-
     pub fn get_rendezvous_servers() -> Vec<String> {
         let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if !s.is_empty() {
@@ -1399,6 +1398,20 @@ impl Config {
         }
         config.options = v;
         config.store();
+    }
+
+    /// Replaces the options while keeping each preserved key's stored value or absence.
+    pub fn set_options_preserving_keys(
+        mut options: HashMap<String, String>,
+        preserved_keys: &[&str],
+    ) {
+        Self::purify_options(&mut options);
+        let mut current = CONFIG2.write().unwrap();
+        current.preserve_keys(&mut options, preserved_keys);
+        if current.options != options {
+            current.options = options;
+            current.store();
+        }
     }
 
     pub fn get_option(k: &str) -> String {
@@ -2051,9 +2064,7 @@ impl PeerConfig {
             .iter()
             .map(|(id, t, p)| {
                 let c = PeerConfig::load(&id);
-                // remotedisplay: a host key pinned before a first login has no platform yet
-                // and must not be dropped (decision 0041).
-                if c.info.platform.is_empty() && c.host_key.is_empty() {
+                if c.info.platform.is_empty() {
                     fs::remove_file(p).ok();
                 }
                 (id.clone(), t.clone(), c)
@@ -2071,6 +2082,17 @@ impl PeerConfig {
         default_view_style,
         deserialize_view_style,
         UserDefaultConfig::read(keys::OPTION_VIEW_STYLE)
+    );
+    serde_field_string!(
+        default_keyboard_mode,
+        deserialize_keyboard_mode,
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            // Mobile clients cannot encode physical keyboard events in Legacy mode.
+            // The `keyboard-mode` display setting is unsupported on mobile controllers.
+            String::new()
+        } else {
+            UserDefaultConfig::read(keys::OPTION_KEYBOARD_MODE)
+        }
     );
     serde_field_string!(
         default_scroll_style,
@@ -2424,15 +2446,6 @@ pub struct DiscoveryPeer {
     pub platform: String,
     #[serde(default, deserialize_with = "deserialize_bool")]
     pub online: bool,
-    // remotedisplay: the host's engine id from its discovery reply (`id` above is the
-    // address in this fork); empty for hosts found by the port scan only. It sits
-    // BEFORE `ip_mac` on purpose: confy serializes with toml 0.5, which refuses a
-    // plain value after a table ("values must be emitted before tables"), and with
-    // the field after the map every LanPeers::store failed, so no discovered peer ever
-    // reached the client's home (1.0.13 to 1.0.15). Order matters for serialization
-    // only; the file is read by key.
-    #[serde(default, deserialize_with = "deserialize_string")]
-    pub machine_id: String,
     #[serde(default, deserialize_with = "deserialize_hashmap_string_string")]
     pub ip_mac: HashMap<String, String>,
 }
@@ -2511,6 +2524,9 @@ impl UserDefaultConfig {
             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
+            keys::OPTION_KEYBOARD_MODE => {
+                self.get_string(key, "map", vec!["legacy", "translate"])
+            }
             keys::OPTION_SCROLL_STYLE => {
                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])
             }
@@ -2991,6 +3007,7 @@ pub mod keys {
     pub const OPTION_USE_ALL_MY_DISPLAYS_FOR_THE_REMOTE_SESSION: &str =
         "use_all_my_displays_for_the_remote_session";
     pub const OPTION_VIEW_STYLE: &str = "view_style";
+    pub const OPTION_KEYBOARD_MODE: &str = "keyboard_mode";
     pub const OPTION_SCROLL_STYLE: &str = "scroll_style";
     pub const OPTION_EDGE_SCROLL_EDGE_THICKNESS: &str = "edge-scroll-edge-thickness";
     pub const OPTION_IMAGE_QUALITY: &str = "image_quality";
@@ -3536,7 +3553,23 @@ mod tests {
     }
 
     #[test]
+    fn preserves_multiple_option_keys() {
+        let mut stored = Config2::default();
+        stored.options.insert("present".into(), "local".into());
+        let mut incoming = HashMap::from([
+            ("present".into(), "replacement".into()),
+            ("absent".into(), "new".into()),
+            ("editable".into(), "changed".into()),
+        ]);
+        stored.preserve_keys(&mut incoming, &["present", "absent"]);
+        assert_eq!(incoming["present"], "local");
+        assert!(!incoming.contains_key("absent"));
+        assert_eq!(incoming["editable"], "changed");
+    }
+
+    #[test]
     fn test_overwrite_settings() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         DEFAULT_SETTINGS
             .write()
             .unwrap()
@@ -3725,6 +3758,7 @@ mod tests {
 
     #[test]
     fn test_peer_config_deserialize() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         let default_peer_config = toml::from_str::<PeerConfig>("").unwrap();
         // test custom_resolution
         {
@@ -3769,6 +3803,7 @@ mod tests {
 
     #[test]
     fn test_store_load() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         let peerconfig_id = "123456789";
         let cfg: PeerConfig = Default::default();
         cfg.store(&peerconfig_id);
@@ -3811,49 +3846,39 @@ mod tests {
         assert_ne!(non_service_root, non_service_user);
     }
 
-    // remotedisplay: the discovered-peers file is written by confy with toml 0.5, which
-    // refuses a plain value after a table; a DiscoveryPeer with its engine id placed
-    // after the `ip_mac` map could never be stored (1.0.13 to 1.0.15). Round-trip one
-    // through the very functions LanPeers uses.
     #[test]
-    fn test_lan_peers_store_load_with_machine_id_and_ip_mac() {
-        let dir = std::env::temp_dir().join(format!(
-            "rd-lan-peers-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("lan_peers.toml");
-        let peer = DiscoveryPeer {
-            id: "192.168.1.115".to_owned(),
-            username: "sam".to_owned(),
-            hostname: "samuels-mac-studio".to_owned(),
-            platform: "Mac OS".to_owned(),
-            online: true,
-            machine_id: "526326377".to_owned(),
-            ip_mac: HashMap::from([("192.168.1.115".to_owned(), "13:00:06:03:06:00".to_owned())]),
+    fn peer_keyboard_mode_with_display_override() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let key = keys::OPTION_KEYBOARD_MODE;
+        OVERWRITE_DISPLAY_SETTINGS
+            .write()
+            .unwrap()
+            .insert(key.into(), "legacy".into());
+        let expected_default = if cfg!(any(target_os = "android", target_os = "ios")) {
+            ""
+        } else {
+            "legacy"
         };
-        let bare = DiscoveryPeer {
-            id: "100.64.0.2".to_owned(),
-            hostname: "100.64.0.2".to_owned(),
-            ip_mac: HashMap::from([("100.64.0.2".to_owned(), "".to_owned())]),
-            ..Default::default()
-        };
-        let stored = LanPeers {
-            peers: vec![peer.clone(), bare.clone()],
-        };
-        store_path(path.clone(), stored).expect("LanPeers must serialize");
-        let loaded: LanPeers = confy::load_path(&path).expect("LanPeers must load back");
-        assert_eq!(loaded.peers.len(), 2);
-        assert_eq!(loaded.peers[0].machine_id, peer.machine_id);
-        assert_eq!(loaded.peers[0].ip_mac, peer.ip_mac);
-        assert_eq!(loaded.peers[0].hostname, peer.hostname);
-        assert!(loaded.peers[0].online);
-        assert_eq!(loaded.peers[1].machine_id, "");
-        assert_eq!(loaded.peers[1].ip_mac, bare.ip_mac);
-        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(PeerConfig::default().keyboard_mode, expected_default);
+        for (toml, expected) in [
+            ("", expected_default),
+            (r#"keyboard_mode = """#, expected_default),
+            (r#"keyboard_mode = "map""#, "map"),
+        ] {
+            assert_eq!(
+                toml::from_str::<PeerConfig>(toml).unwrap().keyboard_mode,
+                expected
+            );
+        }
+        OVERWRITE_DISPLAY_SETTINGS.write().unwrap().remove(key);
+    }
+
+    #[test]
+    fn keyboard_mode_defaults_to_map() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        assert_eq!(
+            UserDefaultConfig::default().get(keys::OPTION_KEYBOARD_MODE),
+            "map"
+        );
     }
 }

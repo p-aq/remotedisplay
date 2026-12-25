@@ -13,7 +13,7 @@ use hbb_common::{
     anyhow::anyhow, bail, config::LocalConfig, get_version_number, log,
     rendezvous_proto::ConnType, ResultType,
 };
-use base::message_proto::*;
+use base::{config::keys, message_proto::*};
 use serde::Serialize;
 use serde_json::json;
 #[cfg(target_os = "windows")]
@@ -312,9 +312,6 @@ struct DisplaySessionInfo {
 struct VideoRenderer {
     is_support_multi_ui_session: bool,
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
-    // remotedisplay: consecutive frames per display refused because their size did not
-    // match the announced display size (see on_rgba); cleared when a frame is drawn.
-    size_mismatches: Arc<RwLock<HashMap<usize, usize>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(feature = "vram")]
@@ -366,7 +363,6 @@ impl Default for VideoRenderer {
 
         Self {
             map_display_sessions: Default::default(),
-            size_mismatches: Default::default(),
             is_support_multi_ui_session: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             on_rgba_func,
@@ -377,16 +373,6 @@ impl Default for VideoRenderer {
 }
 
 impl VideoRenderer {
-    // remotedisplay: see InvokeUiSession::rgba_size_mismatches.
-    fn size_mismatches(&self, display: usize) -> usize {
-        self.size_mismatches
-            .read()
-            .unwrap()
-            .get(&display)
-            .copied()
-            .unwrap_or(0)
-    }
-
     #[inline]
     fn set_size(&mut self, display: usize, width: usize, height: usize) {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
@@ -516,18 +502,9 @@ impl VideoRenderer {
             // Peer info's handling is async and may be late than video frame's handling
             // Allow peer info not set, but not allow wrong width/height for correct local cursor position
             if info.size != (0, 0) {
-                // remotedisplay: counted so the video thread can tell a decoder stuck
-                // on an old picture size from the transient case above.
-                *self
-                    .size_mismatches
-                    .write()
-                    .unwrap()
-                    .entry(display)
-                    .or_default() += 1;
                 return false;
             }
         }
-        self.size_mismatches.write().unwrap().remove(&display);
         if let Some(func) = &self.on_rgba_func {
             unsafe {
                 func(
@@ -889,17 +866,6 @@ impl InvokeUiSession for FlutterHandler {
     // unused in flutter
     fn adapt_size(&self) {}
 
-    // remotedisplay: see InvokeUiSession::rgba_size_mismatches.
-    fn rgba_size_mismatches(&self, display: usize) -> usize {
-        self.session_handlers
-            .read()
-            .unwrap()
-            .values()
-            .map(|s| s.renderer.size_mismatches(display))
-            .max()
-            .unwrap_or(0)
-    }
-
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
@@ -1134,11 +1100,6 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event::<&str>("on_voice_call_waiting", &[], &[]);
     }
 
-    // remotedisplay: the Devices menu (decision 0018).
-    fn on_device_forward(&self, state: &str) {
-        self.push_event("rd_device_forward", &[("state", state)], &[]);
-    }
-
     fn on_voice_call_incoming(&self) {
         self.push_event::<&str>("on_voice_call_incoming", &[], &[]);
     }
@@ -1355,6 +1316,7 @@ pub fn session_add(
     password: String,
     is_shared_password: bool,
     conn_token: Option<String>,
+    login_method: &str,
 ) -> ResultType<FlutterSession> {
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
@@ -1392,7 +1354,6 @@ pub fn session_add(
         None
     };
 
-    let remember_preset = !preset_password.is_empty();
     let session: Session<FlutterHandler> = Session {
         password: preset_password,
         server_keyboard_enabled: Arc::new(RwLock::new(true)),
@@ -1416,23 +1377,8 @@ pub fn session_add(
         get_adapter_luid(),
         shared_password,
         conn_token,
+        login_method,
     );
-
-    // remotedisplay: a password preset by the client's connect sheet is remembered, or not,
-    // as the per-peer option `rd-remember` says (the client sets Y/N right before connecting).
-    // Without it the default stays: remember only when one was already saved.
-    if remember_preset {
-        let flag = hbb_common::config::PeerConfig::load(&id)
-            .options
-            .get("rd-remember")
-            .cloned()
-            .unwrap_or_default();
-        match flag.as_str() {
-            "Y" => session.lc.write().unwrap().remember = true,
-            "N" => session.lc.write().unwrap().remember = false,
-            _ => {}
-        }
-    }
 
     let session = Arc::new(session.clone());
     sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
@@ -2166,6 +2112,29 @@ pub mod sessions {
         SESSIONS.read().unwrap().get(&(peer_id, conn_type)).cloned()
     }
 
+    pub fn close_other_connections_on_remote_desktop_window_close(desktop: &FlutterSession) {
+        if !LocalConfig::get_bool_option(
+            keys::OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE,
+        ) || !desktop.is_default()
+        {
+            return;
+        }
+        let peer_id = desktop.get_id();
+        let sessions: Vec<_> = SESSIONS
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|((id, conn_type), _)| id == &peer_id && *conn_type != ConnType::DEFAULT_CONN)
+            .map(|(_, session)| session.clone())
+            .collect();
+        for session in sessions {
+            session.close();
+            session
+                .ui_handler
+                .push_event::<&str>("close_connection", &[], &[]);
+        }
+    }
+
     #[inline]
     pub fn remove_session_by_session_id(id: &SessionID) -> Option<FlutterSession> {
         let mut remove_peer_key = None;
@@ -2285,14 +2254,6 @@ pub mod sessions {
     pub fn session_switch_display(is_desktop: bool, session_id: SessionID, value: Vec<i32>) {
         for s in SESSIONS.read().unwrap().values() {
             let mut write_lock = s.ui_handler.session_handlers.write().unwrap();
-            // remotedisplay: displays that OTHER ui-sessions of this peer are still
-            // showing (mobile multi-session: iPad + external monitor). On mobile the
-            // exclusive set below would cut off their capture.
-            let other_displays: Vec<i32> = write_lock
-                .iter()
-                .filter(|(k, _)| **k != session_id)
-                .flat_map(|(_, h2)| h2.displays.iter().map(|d| *d as i32))
-                .collect();
             if let Some(h) = write_lock.get_mut(&session_id) {
                 h.displays = value.iter().map(|x| *x as usize).collect::<_>();
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2306,21 +2267,7 @@ pub mod sessions {
                     s.next_rgba(value[0] as usize);
 
                     if !is_desktop {
-                        if other_displays.is_empty() {
-                            s.capture_displays(vec![], vec![], value);
-                        } else {
-                            // remotedisplay: union with the other ui-sessions' displays
-                            // (same semantics as desktop's else branch, which
-                            // doesn't apply on mobile because it uses the texture
-                            // renderer's maps, empty under soft render).
-                            let mut caps = value.clone();
-                            for d in other_displays.iter() {
-                                if !caps.contains(d) {
-                                    caps.push(*d);
-                                }
-                            }
-                            s.capture_displays(vec![], vec![], caps);
-                        }
+                        s.capture_displays(vec![], vec![], value);
                     } else {
                         // Check if other displays are needed.
                         if value.len() == 1 {
@@ -2435,6 +2382,78 @@ pub mod sessions {
                 && s.session_handlers.read().unwrap().len() != 0
                 && s.connection_round_state.lock().unwrap().is_connected()
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use hbb_common::{config::OVERWRITE_LOCAL_SETTINGS, tokio::sync::mpsc};
+
+        #[test]
+        fn closing_last_desktop_window_stops_same_peer_connections_before_ui_cleanup() {
+            let mut receivers = Vec::new();
+            let (desktop_id, display_id) = (SessionID::new_v4(), SessionID::new_v4());
+            for (id, kind) in [
+                ("close-test-a", ConnType::DEFAULT_CONN),
+                ("close-test-a", ConnType::FILE_TRANSFER),
+                ("close-test-a", ConnType::PORT_FORWARD),
+                ("close-test-a", ConnType::RDP),
+                ("close-test-a", ConnType::VIEW_CAMERA),
+                ("close-test-a", ConnType::TERMINAL),
+                ("close-test-b", ConnType::FILE_TRANSFER),
+            ] {
+                let session = FlutterSession::default();
+                let mut lc = session.lc.write().unwrap();
+                lc.initialize(id.into(), kind, None, false, None, None, None, "");
+                drop(lc);
+                let (tx, rx) = mpsc::unbounded_channel();
+                *session.sender.write().unwrap() = Some(tx);
+                if kind == ConnType::DEFAULT_CONN {
+                    let mut handlers = session.session_handlers.write().unwrap();
+                    handlers.insert(desktop_id, Default::default());
+                    handlers.insert(display_id, Default::default());
+                }
+                SESSIONS.write().unwrap().insert((id.into(), kind), session);
+                receivers.push((id, kind, rx));
+            }
+            let option = keys::OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE;
+            let previous = OVERWRITE_LOCAL_SETTINGS
+                .read()
+                .unwrap()
+                .get(option)
+                .cloned();
+            let desktop = get_session_by_session_id(&desktop_id).unwrap();
+            for value in ["", "N"] {
+                OVERWRITE_LOCAL_SETTINGS
+                    .write()
+                    .unwrap()
+                    .insert(option.into(), value.into());
+                close_other_connections_on_remote_desktop_window_close(&desktop);
+                assert!(receivers
+                    .iter_mut()
+                    .all(|(_, _, rx)| rx.try_recv().is_err()));
+            }
+            OVERWRITE_LOCAL_SETTINGS
+                .write()
+                .unwrap()
+                .insert(option.into(), "Y".into());
+            crate::flutter_ffi::session_close(display_id);
+            for (_, kind, rx) in &mut receivers {
+                assert!(*kind == ConnType::DEFAULT_CONN || rx.try_recv().is_err());
+            }
+            crate::flutter_ffi::session_close(desktop_id);
+            for (id, kind, mut rx) in receivers {
+                let closed = matches!(rx.try_recv(), Ok(Data::Close));
+                assert_eq!(closed, id == "close-test-a", "{id} {kind:?}");
+                SESSIONS.write().unwrap().remove(&(id.into(), kind));
+            }
+            let mut options = OVERWRITE_LOCAL_SETTINGS.write().unwrap();
+            if let Some(previous) = previous {
+                options.insert(option.into(), previous);
+            } else {
+                options.remove(option);
+            }
+        }
     }
 }
 
