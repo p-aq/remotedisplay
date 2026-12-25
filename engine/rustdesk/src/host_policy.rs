@@ -200,6 +200,9 @@ fn set_host_option_in_file(key: &str, value: &str) -> Result<(), String> {
         if !confirm_owner(&reason) {
             return Err(NOT_CONFIRMED.to_owned());
         }
+        // As in set_host_option_running: to the options as they are after the wait.
+        options = Config::get_options();
+        change_host_option(&mut options, key, value)?;
     }
     Config::set_options(options);
     Ok(())
@@ -305,12 +308,36 @@ enum Running {
     Refused,
 }
 
+/// Whether an engine (`--server`) of this user runs, whatever its socket says. A program can
+/// take the socket away from a running engine, which goes on with its settings in memory; a
+/// command that took that for "off" would write the file the engine doesn't read and report it
+/// done (decision 0044). Any `--server` of this binary's name counts, the owner's or not.
+pub(crate) fn engine_process_running() -> bool {
+    let own_name = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|name| name.to_owned()));
+    let Some(own_name) = own_name else {
+        return true;
+    };
+    let uid = unsafe { hbb_common::libc::getuid() };
+    let me = std::process::id() as usize;
+    let mut sys = hbb_common::sysinfo::System::new();
+    sys.refresh_processes();
+    sys.processes().iter().any(|(pid, process)| {
+        usize::from(*pid) != me
+            && process.user_id().is_some_and(|owner| **owner == uid)
+            && process.exe().file_name() == Some(own_name.as_os_str())
+            && process.cmd().iter().skip(1).any(|arg| arg == "--server")
+    })
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn ask_running() -> Running {
     use crate::ipc::{connect, Data};
     let mut conn = match connect(1000, "").await {
         Ok(conn) => conn,
         Err(err) if crate::ipc::is_listener_refused(&err) => return Running::Refused,
+        Err(_) if engine_process_running() => return Running::Refused,
         Err(_) => return Running::Off,
     };
     if conn.send(&Data::Options(None)).await.is_ok() {
@@ -378,6 +405,7 @@ async fn ask_running_to(name: &str, payload: String) -> Asked {
     let mut conn = match connect(1000, "").await {
         Ok(conn) => conn,
         Err(err) if crate::ipc::is_listener_refused(&err) => return Asked::Refused,
+        Err(_) if engine_process_running() => return Asked::Refused,
         Err(_) => return Asked::Off,
     };
     if conn
@@ -506,6 +534,14 @@ struct PasswordChange {
     new: String,
 }
 
+/// Wrong current passwords in a row, in this run of the engine.
+fn wrong_current_passwords() -> &'static hbb_common::tokio::sync::Mutex<u32> {
+    static WRONG: std::sync::OnceLock<hbb_common::tokio::sync::Mutex<u32>> =
+        std::sync::OnceLock::new();
+    WRONG.get_or_init(|| hbb_common::tokio::sync::Mutex::new(0))
+}
+const WRONG_CURRENT_LIMIT: u32 = 5;
+
 /// In the running `--server`: a password change, once the owner is confirmed.
 async fn change_password(payload: &str) -> Result<(), String> {
     let change: PasswordChange =
@@ -515,9 +551,25 @@ async fn change_password(payload: &str) -> Result<(), String> {
     }
     match &change.current {
         Some(current) => {
+            // One check at a time; a wrong one answers after a second, and after several in a
+            // row the owner must confirm as well, so a program can't guess on and on.
+            let mut wrong = wrong_current_passwords().lock().await;
             if !current_password_matches(current) {
+                *wrong += 1;
+                log::warn!(
+                    "host policy: a password change with a wrong current password ({} in a row)",
+                    *wrong
+                );
+                hbb_common::tokio::time::sleep(Duration::from_secs(1)).await;
                 return Err("the current password is wrong".to_owned());
             }
+            if *wrong >= WRONG_CURRENT_LIMIT {
+                confirm_owner_async(
+                    "change the Remote Display MC password after several wrong current passwords",
+                )
+                .await?;
+            }
+            *wrong = 0;
         }
         None => {
             let reason = if Config::has_permanent_password() {
@@ -525,9 +577,8 @@ async fn change_password(payload: &str) -> Result<(), String> {
             } else {
                 "set the password that lets other Macs control this one"
             };
-            if !confirm_owner_async(reason).await {
-                return Err(NOT_CONFIRMED.to_owned());
-            }
+            confirm_owner_async(reason).await?;
+            *wrong_current_passwords().lock().await = 0;
         }
     }
     if !crate::ipc::apply_permanent_password(change.new).await {
@@ -550,31 +601,36 @@ async fn set_host_option_running(payload: &str) -> Result<(), String> {
     let mut options = Config::get_options();
     let stored = change_host_option(&mut options, &key, &value)?;
     if let Some(reason) = weakens(&key, &stored) {
-        if !confirm_owner_async(&reason).await {
-            return Err(NOT_CONFIRMED.to_owned());
-        }
+        confirm_owner_async(&reason).await?;
+        // The owner may have taken a while, and other settings may have changed meanwhile:
+        // apply this one to the options as they are now, not to the copy read before.
+        options = Config::get_options();
+        change_host_option(&mut options, &key, &value)?;
     }
     crate::ipc::apply_options(options).await?;
     log::info!("host policy: {key} set to {stored:?}");
     Ok(())
 }
 
-/// One owner check at a time, and none for five seconds after one was refused, so a program
-/// can't keep the dialog on the owner's screen.
+/// One owner check at a time, and none for five seconds after one was refused. A program of
+/// this user can still ask first, just before the server app does, or keep a dialog up most of
+/// the time: the engine can't tell who asked (decision 0044). The dialog names the change.
 static OWNER_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 static OWNER_CHECK_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-async fn confirm_owner_async(reason: &str) -> bool {
+async fn confirm_owner_async(reason: &str) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     if OWNER_CHECK
         .lock()
         .unwrap()
         .is_some_and(|refused| refused.elapsed() < Duration::from_secs(5))
     {
-        return false;
+        return Err("macOS didn't confirm this Mac's owner a moment ago; try again in a few \
+            seconds"
+            .to_owned());
     }
     if OWNER_CHECK_BUSY.swap(true, Ordering::SeqCst) {
-        return false;
+        return Err("another change is waiting for the owner's answer".to_owned());
     }
     let reason = reason.to_owned();
     let confirmed = tokio::task::spawn_blocking(move || confirm_owner(&reason))
@@ -582,7 +638,11 @@ async fn confirm_owner_async(reason: &str) -> bool {
         .unwrap_or(false);
     OWNER_CHECK_BUSY.store(false, Ordering::SeqCst);
     *OWNER_CHECK.lock().unwrap() = (!confirmed).then(Instant::now);
-    confirmed
+    if confirmed {
+        Ok(())
+    } else {
+        Err(NOT_CONFIRMED.to_owned())
+    }
 }
 
 /// `rdmcd --set-lan-password [--forgot]`, everything on stdin (an argument shows in `ps` for

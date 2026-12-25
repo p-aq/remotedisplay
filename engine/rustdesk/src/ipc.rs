@@ -65,16 +65,15 @@ pub(crate) use ipc_auth::authorize_windows_portable_service_ipc_connection;
 pub(crate) use ipc_auth::ensure_peer_executable_matches_current_by_pid_opt;
 #[cfg(windows)]
 pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
+#[cfg(target_os = "linux")]
+use ipc_auth::authorize_unix_main_ipc_connection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use ipc_auth::{
-    active_uid, authorize_service_scoped_ipc_connection, authorize_unix_main_ipc_connection,
-    main_ipc_checks_peer_executable,
-};
+use ipc_auth::{active_uid, authorize_service_scoped_ipc_connection, main_ipc_checks_peer_executable};
 #[cfg(target_os = "macos")]
 use ipc_auth::authorize_user_server_process;
 // remotedisplay: IPC peers by code signature (decision 0044).
 #[cfg(target_os = "macos")]
-pub(crate) use ipc_auth::authorize_macos_ipc_peer;
+pub(crate) use ipc_auth::admit_macos_ipc_peer;
 
 /// remotedisplay: `connect` found a listener this program may not talk to (another program's
 /// code, or a folder that isn't the user's own; decision 0044). Unlike a missing socket, an
@@ -669,7 +668,7 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                             continue;
                         }
                     }
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
                     if postfix.is_empty() && !authorize_unix_main_ipc_connection(&stream) {
                         continue;
                     }
@@ -684,6 +683,12 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                         }
                     }
                     tokio::spawn(async move {
+                        // remotedisplay: the peer check and its handshake, here rather than in
+                        // the accept loop, since they wait for the peer (decision 0044).
+                        #[cfg(target_os = "macos")]
+                        if postfix.is_empty() && !admit_macos_ipc_peer(&mut stream, "").await {
+                            return;
+                        }
                         loop {
                             match stream.next().await {
                                 Err(err) => {
@@ -1674,8 +1679,9 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
         // (decision 0044).
         #[cfg(target_os = "macos")]
         {
-            let conn = connect_with_path(ms_timeout, &path).await?;
-            ipc_auth::verify_macos_ipc_listener(&conn, &path, postfix)
+            let mut conn = connect_with_path(ms_timeout, &path).await?;
+            ipc_auth::verify_macos_ipc_listener(&mut conn, &path, postfix)
+                .await
                 .map_err(|err| hbb_common::anyhow::Error::new(ListenerRefused(err.to_string())))?;
             return Ok(conn);
         }
@@ -2233,6 +2239,10 @@ pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
     if let Err(err) = &connection {
         if is_listener_refused(err) {
             bail!("{err}");
+        }
+        #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+        if crate::host_policy::engine_process_running() {
+            bail!("the running engine can't be reached: {err}; turn the service off and on");
         }
     }
     if affected && connection.is_err() {

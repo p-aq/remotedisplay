@@ -61,6 +61,15 @@ final class ServerController {
     /// One setting change at a time: each `rdmcd --set-…` reads the engine's whole option
     /// set and writes it back, so two at once could undo each other.
     @ObservationIgnored private let settingsQueue = DispatchQueue(label: "io.github.p-aq.rdmc.server.settings")
+    @ObservationIgnored private var settingQueues: [String: DispatchQueue] = [:]
+
+    /// The queue for one server app setting (on the main thread).
+    private func settingQueue(_ key: String) -> DispatchQueue {
+        if let queue = settingQueues[key] { return queue }
+        let queue = DispatchQueue(label: "io.github.p-aq.rdmc.server.setting.\(key)")
+        settingQueues[key] = queue
+        return queue
+    }
     /// The owner's switch for camera and microphone forwarding, as the engine reports it
     /// in rdmc-perms.json (decision 0009). Off by default.
     var deviceForwardOn = false
@@ -142,7 +151,14 @@ final class ServerController {
     /// listens on 21118 (decision 0036).
     var portSharedWith: String?
 
-    var isReady: Bool { serviceRunning && screenOK && accessibilityOK && portSharedWith == nil }
+    /// How many more engines (`rdmcd --server`) of this user run besides the first. A program
+    /// can take the engine's socket away and start one of its own next to it, with settings of
+    /// its own and this app's grants (decision 0044); the app can only point it out.
+    var extraEngines = 0
+
+    var isReady: Bool {
+        serviceRunning && screenOK && accessibilityOK && portSharedWith == nil && extraEngines == 0
+    }
     var missingCount: Int {
         (serviceRunning ? 0 : 1) + (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1) + (passwordSet ? 0 : 1)
     }
@@ -151,6 +167,9 @@ final class ServerController {
         if !serviceRunning { return "Stopped" }
         if let other = portSharedWith {
             return "Running · \(other) holds port \(Self.port): turn its service off"
+        }
+        if extraEngines > 0 {
+            return "Running · another copy of the engine runs as this user: restart this Mac if you didn't start it"
         }
         let perms = (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1)
         if perms > 0 { return "Running · \(perms) permission\(perms == 1 ? "" : "s") missing" }
@@ -351,6 +370,7 @@ final class ServerController {
         // connection handler (`Input thread exited` every 2s).
         serviceRunning = processRunning()
         portSharedWith = serviceRunning ? otherListener() : nil
+        extraEngines = max(0, enginePids(Self.anyEnginePattern).count - 1)
         // Again every 30 s: the key is made anew if the engine's config is deleted.
         if serviceRunning, hostKeyCheckedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
             hostKeyCheckedAt = Date()
@@ -480,10 +500,15 @@ final class ServerController {
     /// The engine as launchd runs it: the bundled binary with exactly `--server`.
     /// Anchored so that shells or scripts merely mentioning the name do not match.
     private static let enginePattern = "/Contents/MacOS/rdmcd --server$"
+    /// Any engine, extra arguments or not, for counting them.
+    private static let anyEnginePattern = "/MacOS/rdmcd --server"
 
-    private func enginePid() -> Int32? {
-        let out = run("/usr/bin/pgrep", ["-f", Self.enginePattern])
-        return out.split(separator: "\n").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }.first
+    private func enginePid() -> Int32? { enginePids(Self.enginePattern).first }
+
+    /// This user's processes only: another account's engine is no concern of this app's.
+    private func enginePids(_ pattern: String) -> [Int32] {
+        let out = run("/usr/bin/pgrep", ["-U", "\(getuid())", "-f", pattern])
+        return out.split(separator: "\n").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
     }
 
     /// The first process other than the engine that listens on the service port, by name
@@ -634,16 +659,23 @@ final class ServerController {
             return
         }
         let display = shown ?? value
-        pendingHostOptions[key] = (display, Date().addingTimeInterval(10))
+        // On screen while the command runs (it can wait for the owner), then until the engine
+        // reports it.
+        pendingHostOptions[key] = (display, .distantFuture)
         hostOptions[key] = display
         let path = enginePath
-        settingsQueue.async {
+        // One queue per setting: a change waiting for the owner holds up only later changes of
+        // the same setting, not a restriction made meanwhile.
+        settingQueue(key).async {
             // A change that weakens this Mac waits for the owner check the engine shows.
             let r = Self.runProcess(path, ["--set-host-option", key, value],
                                     timeout: Self.ownerCheckTimeout, mergeStderr: true)
             DispatchQueue.main.async {
                 if r.output.contains("Done!") {
                     self.lastError = nil
+                    if self.pendingHostOptions[key]?.value == display {
+                        self.pendingHostOptions[key] = (display, Date().addingTimeInterval(10))
+                    }
                 } else {
                     self.pendingHostOptions[key] = nil
                     let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -827,7 +827,7 @@ pub async fn start_ipc_url_server() {
                 let mut conn = crate::ipc::Connection::new(conn);
                 // remotedisplay: a link handed over by another copy of this app, not by any
                 // program (decision 0044).
-                if !crate::ipc::authorize_macos_ipc_peer(&conn, "_url") {
+                if !crate::ipc::admit_macos_ipc_peer(&mut conn, "_url").await {
                     continue;
                 }
                 match conn.next_timeout(1000).await {

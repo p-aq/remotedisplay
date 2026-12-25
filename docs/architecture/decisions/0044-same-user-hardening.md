@@ -49,18 +49,32 @@ call. Before this decision:
   written anywhere: signed by a team, `anchor apple generic and identifier "<own identifier>"
   and certificate leaf[subject.OU] = "<own team>"`; signed ad hoc or by the linker,
   `cdhash H"<own cdhash>"`. `MacPeerSatisfies` takes the peer's audit token
-  (`LOCAL_PEERTOKEN`, which the kernel records when the peer connects, with its pid version, so
-  a later exec or a reused pid doesn't pass) and checks it with
-  `SecCodeCopyGuestWithAttributes` and `SecCodeCheckValidityWithErrors`. An unsigned binary
+  (`LOCAL_PEERTOKEN`) and checks it with `SecCodeCopyGuestWithAttributes` and
+  `SecCodeCheckValidityWithErrors`, off the IPC thread (`spawn_blocking`). An unsigned binary
   (an Intel development build) keeps decision 0043's executable check, with a warning in the log.
-- Every listener checks its peer this way, `authorize_macos_ipc_peer` in `src/ipc/auth.rs`:
+- **The token alone isn't enough.** `LOCAL_PEERTOKEN` names the process that last used the
+  peer's socket, as that process is at the call. A program can listen (or connect), exec a
+  suspended copy of rdmcd, which passes, and go on using the socket from another process; a
+  probe showed it here (a stand-in listener got the request of the bundle's own command). So
+  after the check both sides run a handshake: the listener sends 16 random bytes starting with
+  a NUL, the client echoes them, the listener answers one byte, and each side reads the token
+  again after the other's write, wanting the very same token (pid and pid version). A
+  suspended stand-in can't write, and no program's text output can echo a NUL. The client
+  waits for the last byte, so a sender that exits right after its message (the controller's
+  link hand-off) has been checked by then.
+- Every listener checks its peer this way, `admit_macos_ipc_peer` in `src/ipc/auth.rs`, in the
+  connection's own task, not in the accept loop:
   the main socket (`rdmcd --server`), `_cm` (`rdmcd --cm-no-ui`), `_whiteboard`
   (`rdmcd --whiteboard`) and `_url` (the controller's link hand-off to its running instance).
   The peer must also be the same user or root. Refusals are logged, at most once every few
   seconds.
 - Every client checks the listener the same way before it sends anything
-  (`verify_macos_ipc_listener`, from `ipc::connect`), and that the socket's folder is a real
-  folder (not a link), the user's own, and writable by nobody else.
+  (`verify_macos_ipc_listener`, from `ipc::connect`, with its half of the handshake), and that
+  the socket's folder is a real folder (not a link), the user's own, and writable by nobody
+  else. A listener that fails is reported ("the running engine didn't answer…"), not taken for
+  an engine that is off; so is a socket that is gone while an engine (`--server` of this
+  binary's name) of this user runs (`host_policy::engine_process_running`), since the engine
+  goes on with its settings in memory and wouldn't see a write to the file.
 - The legitimate peers are all the same code: the server app runs `rdmcd`'s own subcommands
   (`--set-lan-password`, `--set-host-option`, `--host-options`, `--set-device-forward`,
   `--host-key-fingerprint`), `--server` talks to `--cm-no-ui`, and a second controller
@@ -100,7 +114,9 @@ another user. Other platforms, and root's sockets, keep `/tmp`. The test harness
 - **The password**: a change needs the current password, or Touch ID / the login password
   (`MacConfirmOwner`, decision 0042) shown by the engine that applies it. Setting the first
   password needs the owner too, since it is what lets another Mac in. New passwords keep the
-  12-character minimum.
+  12-character minimum. A wrong current password is answered after a second, one check at a
+  time, and logged; after five in a row, a change with the right one needs the owner as well,
+  until one succeeds (the count starts again when the engine restarts).
 - **Settings** (`host_policy::weakens`): turning on a power that is off by default (terminal,
   file transfer, TCP tunnels, remote restart), changing a whitelist the owner set (an empty
   one is the default), leaving *View only*, and turning off *Lock this Mac when the last
@@ -110,7 +126,10 @@ another user. Other platforms, and root's sockets, keep `/tmp`. The test harness
   refuses ("the service is off; the running engine stores the password"), because the hash is
   stored only by the engine that owns the Keychain item. One owner check at a time, and 5 s
   before another after a refusal, so a program can't stack dialogs. The server app waits up to
-  140 s for an answer that needs the owner.
+  140 s for an answer that needs the owner, keeps the new value on screen until the command
+  returns, and runs each setting's commands in its own queue, so a restriction made meanwhile
+  doesn't wait behind a change waiting for the owner. A change confirmed after the wait
+  applies to the settings as they are then, not as they were before it.
 
 ### The host's password hash and the controller's saved passwords are in the login Keychain (macOS)
 
@@ -187,10 +206,18 @@ in System Settings.
     Accessibility follow rdmcd's code signature, not its settings, so `rdmcd --server` with a
     home folder of the program's choosing (and a keychain of its own there, or none: the file
     is then used) runs with the program's password and the owner's grants. Only one engine
-    runs per user (the IPC folder is per user, and a second `--server` exits when the first's
-    socket answers), so this needs the owner's engine stopped: the service off, or the engine
-    killed. Nothing in rdmcd can tell that start from the owner's own; revoking the two grants
-    is the only stop, and the server app says so while the service is off.
+    runs per user only while the socket is there (a second `--server` exits when the first's
+    socket answers): deleting the socket, which is the user's file, is enough to start one next
+    to the owner's. Nothing in rdmcd can tell that start from the owner's own; revoking the two
+    grants is the only stop. The server app says so while the service is off, and says when
+    more than one engine of this user runs ("another copy of the engine runs as this user").
+  - **It can ask for the owner check first.** The engine can't tell who sent a request: any
+    program can run rdmcd's own commands, and one that watches for the server app's command can
+    send its own just before it (a password replacement, say) or keep a dialog up most of the
+    time. A check of the requester's parent would fall to the same exec trick as the token.
+    The dialog names the change it is for ("…is trying to replace the Remote Display MC
+    password without the current one"); a dialog that doesn't match what the owner just did is
+    one to cancel. Review finding M4, not fixed.
   - **The Keychain item can be deleted or replaced silently**, and a deleted item lets a
     password written into the file be taken at the next start. So the password can still be
     set behind the owner's back while the engine is stopped, and the owner's own password then
@@ -266,7 +293,29 @@ in System Settings.
   each of the server app's polls; the refusal log printed the whole code requirement, a team
   build's naming the team; upstream's status loop asking for the temporary password every
   second filled the log with refusals.
+- After the blind review (finding by finding in `remotedisplay-reviews/2026-12-25/VERDICTS.md`):
+  - A stand-in listener (a probe that listens, then turns into a suspended copy of the engine
+    with `posix_spawn(POSIX_SPAWN_SETEXEC | POSIX_SPAWN_START_SUSPENDED)` and goes on with the
+    socket itself): before the handshake, the token named the suspended copy, the requirement
+    passed and the command sent its 80-byte request to the probe. With it, the bundle's
+    `--set-lan-password`, with the real current password on stdin, sent nothing, whether the
+    probe answered with a well-formed nonce or not.
+  - Engine `cargo test --lib`: 382 passed, 18 ignored, with a test of the handshake (both ends
+    in this process pass and frames flow; an echo written by another live process holding the
+    socket, a wrong echo and a listener that doesn't start with a NUL are refused).
+    `libs/hbb_common`: the secret store's 8 tests (a new password after a refused read replaces
+    the item; saved passwords of machines with no file are dropped).
+  - A debug engine on a fresh scratch home: three wrong current passwords answered after
+    1.0–1.1 s each, with a warning each; with its socket deleted under it, `--set-host-option`
+    and `--set-device-forward` said the engine didn't answer and wrote nothing, and with the
+    engine stopped the command wrote the file.
+  - Both apps built again (ad hoc); the server app also with `swift build -c release`. On the
+    loopback: Python refused on `ipc`, `ipc_cm`, `ipc_url`; the hash moved; the bundle's
+    commands, a password change with the current password included, worked through the
+    handshake; a debug build was refused; the controller started a session to the host.
+    `flutter analyze` and `flutter test` weren't run again: no Dart changed.
 - Not run here, to check at the Macs: the `_whiteboard` socket (`--whiteboard` opens an overlay
-  window; the same check as the others), Touch ID accepted in the owner's dialog and from the
+  window; the same check as the others), a link handed to a running controller (`_url` with
+  the handshake), `--server` talking to `--cm-no-ui` during a login, Touch ID accepted in the owner's dialog and from the
   LaunchAgent's engine, a whole session with the team-signed controller (picture, input,
   sound, camera and microphone), and an upgrade from 1.0.16-paq.1's own files.
