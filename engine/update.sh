@@ -78,16 +78,16 @@ APPLYLOG=$(mktemp -t rustdesk-apply.XXXXXX)
 # --cached: applies against the index — immune to CRLF/locks of the working tree.
 git apply --binary --cached --3way --directory=engine/rustdesk "$OURS" 2>"$APPLYLOG" || true
 CONFLICTS=$(git ls-files -u | awk '{print $4}' | sort -u)
+# Files our diff deletes (.gitmodules) are gone from the index but still in the working tree,
+# where `git add -A` would bring them back: delete them there too, conflicts or not.
+git diff --cached --name-only --diff-filter=D HEAD -- engine/rustdesk \
+    | while read -r f; do rm -f -- "$f"; done
 
 if [ -n "$CONFLICTS" ]; then
     # What applied cleanly is only in the index so far: put it in the working tree too,
     # so the build sees it while the conflicts are resolved.
     git diff --name-only | sort -u | comm -23 - <(echo "$CONFLICTS") \
         | while read -r f; do git checkout -q -- "$f"; done
-    # Files our diff deletes (.gitmodules) are gone from the index but still in the working
-    # tree, where `git add -A` would bring them back: delete them there too.
-    git diff --cached --name-only --diff-filter=D HEAD -- engine/rustdesk \
-        | while read -r f; do rm -f -- "$f"; done
     echo "   ⚠ CONFLICTS (upstream touched the same lines we did):"
     echo "$CONFLICTS" | sed 's/^/     /'
     echo "   Materialize the markers with: git checkout -m -- <file>"

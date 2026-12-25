@@ -591,9 +591,10 @@ pub(crate) fn log_rejected_windows_ipc_connection(
 // engine runs as rdmcd inside "Remote Display MC Server.app" (or as a test build). So
 // is_installed() is false on the host and every same-user process got in. The host build always
 // checks: the server app's command-line calls run the same rdmcd. The other uses of
-// is_installed() keep upstream's meaning (decision 0043).
+// is_installed() keep upstream's meaning (decision 0043), but upstream's waits that keep a
+// sender alive until the host has checked it (set_data, hwcodec_process) follow this check.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn main_ipc_checks_peer_executable() -> bool {
+pub(crate) fn main_ipc_checks_peer_executable() -> bool {
     cfg!(all(target_os = "macos", not(feature = "flutter"))) || crate::platform::is_installed()
 }
 

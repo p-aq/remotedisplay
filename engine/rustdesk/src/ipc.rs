@@ -68,6 +68,7 @@ pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ipc_auth::{
     active_uid, authorize_service_scoped_ipc_connection, authorize_unix_main_ipc_connection,
+    main_ipc_checks_peer_executable,
 };
 #[cfg(target_os = "macos")]
 use ipc_auth::authorize_user_server_process;
@@ -1857,8 +1858,10 @@ pub async fn set_data(data: &Data) -> ResultType<()> {
 async fn set_data_async(data: &Data) -> ResultType<()> {
     const TIMEOUT_MS: u64 = 1_000;
     let mut c = connect(TIMEOUT_MS, "").await?;
+    // remotedisplay: whenever the host checks the peer's executable, not only when
+    // is_installed() (decision 0043).
     #[cfg(target_os = "macos")]
-    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+    if unsafe { hbb_common::libc::geteuid() } != 0 && main_ipc_checks_peer_executable() {
         return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;
     }
     c.send(data).await
@@ -2373,8 +2376,9 @@ pub fn client_get_hwcodec_config_thread(wait_sec: u64) {
 #[tokio::main(flavor = "current_thread")]
 pub async fn hwcodec_process() {
     const IPC_TIMEOUT_MS: u64 = 1_000;
+    // remotedisplay: as set_data_async.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let readback_timeout_ms = crate::platform::is_installed().then_some(IPC_TIMEOUT_MS);
+    let readback_timeout_ms = main_ipc_checks_peer_executable().then_some(IPC_TIMEOUT_MS);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let readback_timeout_ms = None;
     let s = scrap::hwcodec::check_available_hwcodec();
