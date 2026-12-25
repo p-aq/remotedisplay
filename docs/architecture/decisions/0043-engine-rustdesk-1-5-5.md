@@ -85,11 +85,14 @@
   are all `rdmcd` itself, so they keep working. The controller's engine keeps upstream's rule.
   `is_installed()` itself is unchanged: its 40-odd other uses (elevation and root commands,
   quick support, virtual displays, privacy mode, IPC paths) mean "installed as RustDesk
-  installs itself", which neither app is, and changing it would turn those on. On a Mac that is
-  also a host, the controller's engine connects to the same socket every second, as
-  upstream's UI does, for the options it reads (`direct-access-port` only). Refused, it keeps
-  the options it read from the settings file at its start, the same file the host uses, and
-  the host logs the refusals at most once every 5 seconds.
+  installs itself", which neither app is, and changing it would turn those on. The controller
+  no longer polls the main socket (`client/lib/main.dart` drops upstream's
+  `mainCheckConnectStatus()` on desktop). On a Mac that is also a host, the socket is the
+  host engine's: refused, the poll logged an error every second in the controller and a
+  warning every 5 seconds in the host. The one option the controller reads
+  (`direct-access-port`) comes from the settings file, which both apps share. It never set
+  options through the socket: only the engine's own settings pages do, and the controller
+  doesn't use them.
 - **A refused command says so.** The rdmcd of another copy of the server app (one opened from
   the DMG, or a test build elsewhere, while the copy that started the engine still runs) is
   a different executable, so the engine refuses it. `--set-host-option` and
@@ -160,3 +163,25 @@
   `/bin/sleep`'s refused, an unknown pid refused); `cargo test --test
   device_forward_messages` 3 passed.
 - Controller: `flutter analyze` 20 infos, no warnings or errors; `flutter test` 92 passed.
+- Both apps built with `release/release-mac.sh` (ad hoc, no notarization): the controller
+  needs macOS 12.0, the server 14.0, no strong import newer than that, and
+  `check-build-paths.sh` passes (the controller keeps the Dart registrant's path, the server
+  nothing).
+- Loopback on this Mac, with the built server's rdmcd as `--server` on a scratch home
+  (discovery off, whitelist `127.0.0.1`):
+  - IPC: a Python client asking for the options got the connection closed, and the host
+    logged the refusal with its pid. The bundle's own rdmcd ran `--set-lan-password`,
+    `--host-options`, `--set-host-option`, `--set-device-forward` and
+    `--host-key-fingerprint`. The same build from another file (`target/release/rustdesk`)
+    was refused: `--set-host-option`, `--set-device-forward` and `--set-lan-password` said
+    so, and nothing changed.
+  - Whitelist: a connection from the Mac's LAN address was closed before the handshake;
+    from 127.0.0.1 the host sent its signed key.
+  - Sessions, with a temporary test that logs in as a controller does (never committed):
+    each connection encrypted, the host key equal to `--host-key-fingerprint`, a 32-byte
+    challenge. With file transfer off: "No permission of file transfer". After the server
+    app's switch (`--set-host-option enable-file-transfer Y`): wrong password and an
+    unbound proof refused, the right password logged in.
+  - The built controller (`--connect 127.0.0.1`, scratch home) started with the
+    regenerated bridge, held the session at the first-use key prompt for two minutes
+    without logging in, and pinned nothing.
