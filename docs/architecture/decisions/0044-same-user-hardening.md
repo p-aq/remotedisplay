@@ -1,0 +1,210 @@
+# 0044. Same-user hardening: IPC peers checked by code signature, the owner's check in the engine, secrets in the Keychain
+
+- **Status:** Proposed, 2026-12-25, for 1.0.16-paq.2 (security review, package D: findings
+  local-privilege-1, -2 (the rest), -4, controller-app-5, -6, and "service off does not
+  neutralise the grants", added during checking).
+- **Original design:** Outside the spec. Departs from upstream on its IPC (every listener
+  and client checks the other side's code signature on macOS; the host refuses some messages),
+  on where its IPC folder is and on where the host's password hash and the controller's saved
+  passwords are kept on macOS.
+
+## Context
+
+The threat is a program already running as the Mac's owner: a malicious package, a
+compromised app. Code running as the owner can always do a great deal; the aim here is that
+it can no longer use Remote Display MC Server to get screen recording and input control
+without a macOS prompt, or read secrets to log in elsewhere, silently or with a single IPC
+call. Before this decision:
+
+- **The host's IPC admitted its peer by pid** (decision 0043): the peer's executable, looked up
+  when the host accepted the connection. A process can connect and then execute `rdmcd`
+  before the host looks. Only the main socket checked; `_cm` (the headless connection
+  manager, which `--server` talks to), `_whiteboard` and the controller's `_url` admitted
+  any process of the user. And a client never checked who it talked to.
+- **The IPC folder was `/tmp/RemoteDisplayMC-<uid>`**: a predictable path in a world-writable
+  folder. Another user could create it first, and the client didn't check its owner.
+- **The IPC handed out secrets**: `permanent-password-storage-and-salt` (the stored hash and
+  salt, enough to log in, since the login proof is computed from the hash),
+  `temporary-password`, `unlock-pin`, and `SyncConfig` the whole configuration. It also took
+  any write: a new permanent password, salt or id, a whole configuration, any option.
+- **The owner's check was in the commands, not the engine** (decision 0042):
+  `--set-lan-password` asked for the current password or Touch ID, but the engine took a
+  password from any IPC client that got in, and `--set-host-option` turned a power on
+  without asking anyone. `ipc::set_options` reported success when the running engine
+  refused (`--set-device-forward` printed "Done!").
+- **Secrets at rest were in files any program of the user reads**: the host's password hash in
+  `RemoteDisplayMC.toml`, the controller's saved passwords in `peers/*.toml`, each encrypted
+  with a key derived from the machine id, which every program can compute.
+- **The controller's team-signed build disabled library validation**, because an ad hoc
+  build had crashed without it.
+- **Turning the service off doesn't take back Screen Recording and Accessibility**: the
+  grants belong to the engine, and any program of the user can start it.
+
+## Decision
+
+### IPC peers are identified by audit token and checked by code signature (macOS)
+
+- New `src/platform/macos_code_identity.mm`: `MacOwnCodeRequirement` builds a code requirement
+  from the running binary's own signature (`SecCodeCopySelf`), read at run time, so no team is
+  written anywhere: signed by a team, `anchor apple generic and identifier "<own identifier>"
+  and certificate leaf[subject.OU] = "<own team>"`; signed ad hoc or by the linker,
+  `cdhash H"<own cdhash>"`. `MacPeerSatisfies` takes the peer's audit token
+  (`LOCAL_PEERTOKEN`, which the kernel records when the peer connects, with its pid version, so
+  a later exec or a reused pid doesn't pass) and checks it with
+  `SecCodeCopyGuestWithAttributes` and `SecCodeCheckValidityWithErrors`. An unsigned binary
+  (an Intel development build) keeps decision 0043's executable check, with a warning in the log.
+- Every listener checks its peer this way, `authorize_macos_ipc_peer` in `src/ipc/auth.rs`:
+  the main socket (`rdmcd --server`), `_cm` (`rdmcd --cm-no-ui`), `_whiteboard`
+  (`rdmcd --whiteboard`) and `_url` (the controller's link hand-off to its running instance).
+  The peer must also be the same user or root. Refusals are logged, at most once every few
+  seconds.
+- Every client checks the listener the same way before it sends anything
+  (`verify_macos_ipc_listener`, from `ipc::connect`), and that the socket's folder is a real
+  folder (not a link), the user's own, and writable by nobody else.
+- The legitimate peers are all the same code: the server app runs `rdmcd`'s own subcommands
+  (`--set-lan-password`, `--set-host-option`, `--host-options`, `--set-device-forward`,
+  `--host-key-fingerprint`), `--server` talks to `--cm-no-ui`, and a second controller
+  instance to the first. The controller's engine no longer reaches the host's sockets on a Mac
+  that runs both (same app name, same folder): it was refused there since decision 0043; now it
+  also refuses the listener itself, and falls back to its own configuration as when no server
+  runs.
+
+### The IPC folder is in the per-user temporary folder (macOS)
+
+`ipc_parent_dir_for_uid` uses `confstr(_CS_DARWIN_USER_TEMP_DIR)` for the current user:
+`/var/folders/…/T/RemoteDisplayMC`, a folder only the user can enter, not guessable by
+another user. Other platforms, and root's sockets, keep `/tmp`. The test harness
+(`docs/tests/live-session/harness`) knows both folders.
+
+### The host's IPC hands out no secrets and takes no weakening write (`host_policy::guard_ipc`)
+
+`ipc::handle` asks `host_policy::guard_ipc` first, in the host build (macOS, without
+`flutter`):
+
+- Reads of `permanent-password-storage-and-salt`, `temporary-password` and `unlock-pin` get no
+  value. `SyncConfig(None)` (the whole configuration, the host key included) and
+  `ConfirmedKey` are refused. The server app reads whether a password is set and whether it is
+  strong from `--host-options` (`rd-password-set`, `rd-password-strong`), and no longer reads
+  the configuration file itself.
+- Writes of `permanent-password`, `salt`, `id`, `unlock-pin`, `temporary-password`, a whole
+  configuration (`SyncConfig(Some)`) and `Socks` are refused. `Options(Some)` may change only
+  the camera and microphone switch (`--set-device-forward`); any other changed key is
+  refused, and `ipc::set_options` now fails when the host refuses, so the command says so.
+- Two messages of the fork carry the changes that go through the owner:
+  `rdmc-set-permanent-password` (the new password and the current one, or none) and
+  `rdmc-set-host-option` (key and value). The running engine applies them, after its own
+  checks, and answers `Y` or `N:<why>`.
+
+### Changes that weaken the host need the owner, in the engine
+
+- **The password**: a change needs the current password, or Touch ID / the login password
+  (`MacConfirmOwner`, decision 0042) shown by the engine that applies it. Setting the first
+  password needs the owner too, since it is what lets another Mac in. New passwords keep the
+  12-character minimum.
+- **Settings** (`host_policy::weakens`): turning on a power that is off by default (terminal,
+  file transfer, TCP tunnels, remote restart), changing a whitelist the owner set (an empty
+  one is the default), leaving *View only*, and turning off *Lock this Mac when the last
+  session ends*. Turning things off, and every other setting the server app has, asks nobody.
+- **Who checks**: the running engine (`--server`), whichever program asked. With the service
+  off, `rdmcd --set-host-option` checks before it writes the file, and `--set-lan-password`
+  refuses ("the service is off; the running engine stores the password"), because the hash is
+  stored only by the engine that owns the Keychain item. One owner check at a time, and 5 s
+  before another after a refusal, so a program can't stack dialogs. The server app waits up to
+  140 s for an answer that needs the owner.
+
+### The host's password hash and the controller's saved passwords are in the login Keychain (macOS)
+
+- `hbb_common` gets a small hook, `config::secret_store`: a process may install a store
+  (get, set, delete) for the host's password and for saved passwords. `rdmcd` installs a
+  login-Keychain store first thing (`macos_identity::install_secret_store`), service
+  *Remote Display MC Server*, account `permanent-password`; the controller installs one for
+  saved passwords, service *Remote Display MC*, account `saved-passwords` (one item holding
+  every saved password, so the Keychain asks at most once).
+- `Config::load` takes the hash from the Keychain. A hash in the file while the Keychain has
+  none is moved there and removed from the file (the first start after the upgrade); a hash in
+  the file while the Keychain has one is ignored and removed, with a warning. `Config::store`
+  writes a changed hash to the Keychain and keeps the file's field empty; if the Keychain
+  refuses, the hash stays in the file, as before, and the log says so. The controller never
+  writes the host's password field back.
+- `PeerConfig::load` takes a saved password from the Keychain when the file's is empty, and
+  moves a file's password there; `PeerConfig::store` writes it there and keeps the file's
+  field empty; forgetting a peer removes it. *Remember password* stays on by default.
+- The items are legacy login-keychain items, whose access list trusts the program that
+  created them: another program reading one makes macOS ask the owner. Team-signed builds
+  read their items across updates without asking (the access list holds the designated
+  requirement); an ad hoc build is new code to the Keychain, and macOS asks once after each
+  build.
+- Windows, Android, iOS and Linux keep today's storage until that platform's own work.
+
+### The controller drops library validation's exception when team-signed
+
+`client/build-sign.sh` signs a team build with `Release-team.entitlements`, which has no
+`disable-library-validation`; an ad hoc build keeps `Release.entitlements`. With `--deep`,
+every framework and library in the bundle carries the app's own team, which is what library
+validation asks for; the old crash was an ad hoc build, whose libraries share no team.
+
+### The server app says what turning the service off doesn't do
+
+While the service is off and Screen Recording or Accessibility is granted, the main window
+says, by the service switch, that turning it off doesn't take them back and that another
+program running as the owner could start the engine again, with buttons that open both lists
+in System Settings.
+
+## Options not taken
+
+- **A MAC over the settings, keyed in the Keychain.** A legacy keychain item has no
+  integrity against the same user: a program can delete it, and create its own with any access
+  list, without a prompt (checked: `security delete-generic-password` removed a probe item
+  another program had created, silently). A program that edits the settings can replace the
+  key and the MAC with them, so the MAC would stop only a program that doesn't know to. The
+  settings matter only to someone who can log in, which needs the password.
+- **The data-protection keychain with an access group.** It would give the items to rdmcd
+  alone, but needs the `keychain-access-groups` entitlement, which a team-signed binary gets
+  only through a provisioning profile, and `rdmcd` is a helper executable inside the server's
+  bundle, not an app with its own; ad hoc builds can't have it at all.
+- **The host key in the Keychain.** The host's signing key (decision 0041) is `Config`'s key
+  pair in `RemoteDisplayMC.toml`, and on a Mac that is also a controller the controller's
+  engine reads the same file (same app name). Moving it under rdmcd's item would make the
+  controller prompt for it; it stays in the file (see Consequences).
+- **Refusing logins when the Keychain can't be read.** Since a program running as the owner
+  can replace the item anyway, falling back to the file adds nothing an attacker lacks, and
+  keeps a Mac whose keychain is unavailable working.
+
+## Consequences
+
+- A program running as the owner no longer gets the host's password hash, temporary password,
+  unlock PIN or whole configuration over IPC, can no longer set a password or turn a power on
+  with a single IPC call or command without the owner's Touch ID or login password, and
+  can't talk to any of the engine's sockets unless it is the engine's own code. Nor can another
+  user pre-create the IPC folder.
+- What stays possible for a program running as the owner, and how silently:
+  - **The Keychain item can be deleted or replaced silently**, and a deleted item lets a
+    password written into the file be taken at the next start. So the password can still be
+    set behind the owner's back while the engine is stopped, and the owner's own password then
+    stops working. What it can no longer do is read the stored hash silently (to log in from
+    elsewhere or guess the password offline).
+  - **The settings files can still be edited while the engine is stopped**: a power turned on
+    in the file takes effect at the next start (no MAC, above). The keys that keep the host
+    serverless and password-only are put back at every start (decision 0042).
+  - **The host key is readable in `RemoteDisplayMC.toml`**: a program that reads it can
+    impersonate the host to controllers that pinned it, given a place on the network between
+    them.
+  - **An older team-signed rdmcd** (an earlier release of the same team) passes the signature
+    check, and shares the grants; its IPC messages meet this engine's checks, but its own
+    `--server` has none of them.
+  - **Screen Recording and Accessibility stay granted while the service is off**: the window
+    now says so and opens both lists.
+- Ad hoc builds make macOS ask for the Keychain once after each build, on the host and on the
+  controller.
+- A Mac upgraded from 1.0.16-paq.1 moves its hash and saved passwords into the Keychain at the
+  first start, and its engine's IPC moves to the new folder; an old engine still running at
+  the upgrade can't be reached by the new commands until it restarts.
+- The owner check runs in `rdmcd --server`, the LaunchAgent's process: Touch ID from it is
+  checked at the Macs. `install-host.sh` and other scripts that set a password need the
+  current one, or someone at the Mac.
+- The host's IPC refusals are logged (`ipc refused`, `guard_ipc`), throttled.
+- `engine/SYNC.md` and `HOOKS.md` (E25) list the files.
+
+## Tests
+
+To be filled from the runs below.

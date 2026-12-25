@@ -34,10 +34,14 @@ OURS=(
   "$HOME/Library/Caches/$ID"
   "$HOME/Library/HTTPStorages/$ID"
   "$HOME/Library/HTTPStorages/$ID.binarycookies"
-  "/tmp/RemoteDisplayMC-$(id -u)"
+  "/tmp/RemoteDisplayMC-$(id -u)"   # its IPC folder before 1.0.16-paq.2
+  "$(getconf DARWIN_USER_TEMP_DIR)RemoteDisplayMC"   # and since (decision 0044)
   "/tmp/RemoteDisplayMC-service"
   "$DRIVER"
 )
+# The engine keeps a secret in the login keychain (decision 0044): it goes with the test.
+KEYCHAIN_SERVICE="Remote Display MC Server"; KEYCHAIN_ACCOUNT=permanent-password
+keychain_item() { security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1; }
 
 # Remote Display Camera's states as macOS lists them, one per line: "activated enabled",
 # "activated waiting for user", "terminated waiting to uninstall on reboot"; nothing when
@@ -56,7 +60,8 @@ snapshot() {
       ~/Library/Caches ~/Library/HTTPStorages /Library/Audio/Plug-Ins/HAL /Applications; do
     echo "## $d"; ls -A "$d" 2>&1
   done
-  echo "## /tmp RemoteDisplay"; ls -d /tmp/RemoteDisplay* 2>/dev/null
+  echo "## /tmp RemoteDisplay"; ls -d /tmp/RemoteDisplay* "$(getconf DARWIN_USER_TEMP_DIR)"RemoteDisplay* 2>/dev/null
+  echo "## keychain"; keychain_item && echo "$KEYCHAIN_SERVICE: $KEYCHAIN_ACCOUNT"
   echo "## system extensions"; systemextensionsctl list 2>&1
   echo "## audio defaults"
   system_profiler SPAudioDataType 2>/dev/null \
@@ -70,6 +75,7 @@ before)
   for p in "${OURS[@]}"; do
     [ -e "$p" ] && { echo "Already here: $p"; found=1; }
   done
+  keychain_item && { echo "Already here: the keychain item $KEYCHAIN_SERVICE"; found=1; }
   for s in $(camera_states | tr ' ' '_'); do
     if [ "$s" = unknown ]; then
       echo "Stopped: can't read this Mac's system extensions (systemextensionsctl list)."
@@ -136,6 +142,11 @@ after)
     [ -e "$p" ] && rm -rf "$p" && echo "removed $p"
     [ -e "$p" ] && { echo "STILL HERE: $p"; left=1; }
   done
+  if keychain_item; then
+    security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1 \
+      && echo "removed the keychain item $KEYCHAIN_SERVICE"
+    keychain_item && { echo "STILL HERE: the keychain item $KEYCHAIN_SERVICE"; left=1; }
+  fi
   snapshot > "$DIR/after.txt"
   echo "== What differs from before (nothing below this line means all clean):"
   diff "$DIR/before.txt" "$DIR/after.txt"
