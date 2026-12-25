@@ -1,21 +1,37 @@
 # engine — the engine and how it syncs with upstream
 
 `engine/rustdesk/` is a **snapshot** of [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk)
-(tag in [`BASELINE`](BASELINE)) plus **our changes** applied on top. There is no fork
-branch and no submodule: the model is *pristine snapshot → re-apply our diff*.
+(the upstream commit in [`BASELINE`](BASELINE)) plus **our changes** applied on top. There
+is no fork branch and no submodule: the model is *pristine snapshot → re-apply our diff*.
+
+`BASELINE` holds the snapshot's **full commit SHA**, then a note saying what it is (the
+tag it was taken at). The scripts read only the SHA. A tag name is never the baseline:
+tags move. Upstream's 1.5.1 tag moved 11 commits on after our 1.5.1 snapshot was taken
+(`e1ca097` → `23e5bb4`), so a script that looked the name up would have diffed our
+changes against the wrong tree and re-applied the reverse of those 11 commits as if
+they were ours ([decision 0043](../docs/architecture/decisions/0043-engine-rustdesk-1-5-5.md)).
+When you name a tag to `check.sh` or `update.sh`, it is resolved to the commit it points
+to now **in RustDesk's repo** (`git ls-remote`, never a local tag, which can be stale),
+and that SHA is what `update.sh` writes. Upstream commits are fetched by SHA and pinned
+under `refs/upstream/<sha>`, as hbb_common's and cpal's are.
 
 ## Commands
 
 ```sh
 bash engine/check.sh            # is there a newer upstream release than BASELINE?
-bash engine/check.sh 1.5.2      # dry-run: would our diff re-apply cleanly on 1.5.2? (touches nothing)
+bash engine/check.sh 1.5.5      # dry-run: would our diff re-apply cleanly on 1.5.5? (touches nothing)
+bash engine/check.sh <full-sha> # the same for an upstream commit
 bash engine/diff.sh --stat      # audit WHAT is ours (full diff vs upstream)
 bash engine/diff.sh > ours.patch  # export; re-apply with git apply --directory=engine/rustdesk
-bash engine/update.sh 1.5.2     # update the engine to a new tag
+bash engine/update.sh 1.5.5     # update the engine to a new tag (BASELINE gets its SHA)
 ```
 
+`check.sh` with no argument lists release tags with a higher version than the
+baseline's (the root `Cargo.toml`'s), and also a tag with the same version on another
+commit, such as the final 1.5.1 tag after our earlier 1.5.1 snapshot.
+
 `update.sh`: (1) extracts our complete diff against the baseline, (2) commits the
-pristine snapshot of the new tag (`git read-tree`: exact blobs and modes, which matters
+pristine snapshot of the new commit (`git read-tree`: exact blobs and modes, which matters
 on Windows), (3) re-applies our diff with a 3-way merge in the index — where upstream
 touched the same lines, conflicts are left marked — and (4) updates `BASELINE` and
 records the run in the table below. You make the final commit after reviewing and
@@ -29,21 +45,22 @@ When upstream moves a file our diff changes, as 1.5.0 moved `message.proto` from
 With conflicts, `update.sh` writes what applied cleanly to the working tree as well;
 materialize each conflicted file's markers with `git checkout -m -- <file>`.
 
-Self-test of the mechanism: updating to the SAME tag must rebuild `engine/rustdesk/`
-identically (diff 0). Run it in a clean clone:
-`git clone . /tmp/x && cd /tmp/x && bash engine/update.sh $(cat engine/BASELINE)` and then
-`git diff --cached --quiet <original HEAD> -- engine/rustdesk`.
+Self-test of the mechanism: updating to the SAME baseline must rebuild `engine/rustdesk/`
+identically (diff 0). Run it in a clean clone without the upstream objects, so the
+fetches by SHA are tested too:
+`git clone --no-tags . /tmp/x && cd /tmp/x && bash engine/update.sh $(awk '{print $1; exit}' engine/BASELINE)`
+and then `git diff --cached --quiet <original HEAD> -- engine/rustdesk`.
 
 ### `libs/hbb_common` (a submodule upstream, vendored here)
 
 Upstream ships `libs/hbb_common` as a submodule of
 [rustdesk/hbb_common](https://github.com/rustdesk/hbb_common). Here it is expanded into
 the tree and `.gitmodules` is deliberately dropped. Its baseline is **never written by
-hand**: it is the commit the tag's gitlink points to (`git ls-tree <tag> libs/hbb_common`),
+hand**: it is the commit the baseline's gitlink points to (`git ls-tree <sha> libs/hbb_common`),
 and `engine/lib.sh` fetches it by SHA from the hbb_common repo (pinned under
 `refs/hbb_common/<sha>`). `diff.sh` diffs hbb_common against that commit (with the
 `libs/hbb_common/` path prefix, so the patch stays a single file) and `update.sh`
-expands the NEW tag's hbb_common in place of the gitlink before re-applying our changes.
+expands the NEW commit's hbb_common in place of the gitlink before re-applying our changes.
 Without this, an update would leave our old hbb_common underneath a new engine.
 
 ### `libs/cpal` (a git dependency upstream, vendored here)
@@ -55,9 +72,9 @@ so our changes to cpal can be carried
 ([decision 0022](../docs/architecture/decisions/0022-vendored-cpal-excludes-own-audio.md),
 [decision 0025](../docs/architecture/decisions/0025-cpal-buffer-range-from-the-device.md)).
 It works as hbb_common does. Its baseline is **never written by hand**: it is the commit
-the tag's `Cargo.lock` pins (`cpal_commit_of`), fetched by SHA and pinned under
+the baseline's `Cargo.lock` pins (`cpal_commit_of`), fetched by SHA and pinned under
 `refs/cpal/<sha>`. `diff.sh` and `check.sh` diff `libs/cpal` against it, and `update.sh`
-expands the new tag's commit there before re-applying our changes. `libs/cpal` is in the
+expands the new commit's cpal there before re-applying our changes. `libs/cpal` is in the
 workspace's `exclude`, so its dev-dependencies stay out of `Cargo.lock`.
 
 ### Files upstream force-adds against its own `.gitignore`
@@ -115,3 +132,4 @@ vendoring itself.
 | 2026-08-19 | self-test of the layout sync: 1.4.9 → 1.4.9 | ✓ mechanism verified |
 | 2026-09-03 | snapshot repair on 1.4.9: 123 upstream files that were missing (assets force-added against `.gitignore`, `.gitattributes`, `CLAUDE.md`), 28 `+x` bits lost in the export; `tools/patches/` removed (single source of truth = `diff.sh`); hbb_common baseline derived from the tag (`lib.sh`); `check.sh` added | ✓ self-test in a clean clone: 1.4.9 → 1.4.9 identical (193 files re-applied, 0 conflicts) |
 | 2026-10-30 | update **1.4.9** → **1.5.1** (hbb_common 7e1c392 → fae47e0, cpal 6b374bc → 96d4da1); `message.proto` followed upstream to `libs/base` (`UPSTREAM_MOVES`) | ⚠ 18 files resolved by hand, see [decision 0030](../docs/architecture/decisions/0030-engine-rustdesk-1-5-1.md) |
+| 2026-12-24 | baseline pinned by commit: `BASELINE` said `1.5.1`, but the snapshot is upstream `e1ca097` (checked: its pristine tree equals `f466347`'s `engine/rustdesk` exactly), 11 commits before the final 1.5.1 tag `23e5bb4`; the scripts read a full SHA and resolve tags in RustDesk's repo ([decision 0043](../docs/architecture/decisions/0043-engine-rustdesk-1-5-5.md)) | ✓ self-test in a clean clone without tags: e1ca097 → e1ca097 identical |
