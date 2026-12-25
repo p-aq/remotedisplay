@@ -158,9 +158,9 @@
 
 ## Tests
 
-- Engine: `cargo test --lib --features hwcodec,screencapturekit` 375 passed, 18 ignored
-  (among them `rdmc_host_main_ipc_checks_the_peer_executable`: its own pid admitted,
-  `/bin/sleep`'s refused, an unknown pid refused); `cargo test --test
+- Engine: `cargo test --lib --features hwcodec,screencapturekit` 375 passed and 18 ignored,
+  at the head too. The passes include `rdmc_host_main_ipc_checks_the_peer_executable`: its
+  own pid admitted, `/bin/sleep`'s refused, an unknown pid refused. `cargo test --test
   device_forward_messages` 3 passed.
 - Controller: `flutter analyze` 20 infos, no warnings or errors; `flutter test` 92 passed.
 - Both apps built with `release/release-mac.sh` (ad hoc, no notarization): the controller
