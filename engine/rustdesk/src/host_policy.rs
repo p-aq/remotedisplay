@@ -292,8 +292,10 @@ fn confirm_owner() -> bool {
     extern "C" {
         fn MacConfirmOwner(reason: *const std::os::raw::c_char, timeout_secs: i32) -> i32;
     }
-    let reason = c"replace the Remote Display MC password without the current one";
-    unsafe { MacConfirmOwner(reason.as_ptr(), OWNER_CHECK_TIMEOUT_SECS) == 1 }
+    // A byte string, not a c"" literal: flutter_rust_bridge_codegen 1.80.1 parses the whole
+    // crate with syn 1, which panics on C string literals, so the bridge couldn't be generated.
+    let reason = b"replace the Remote Display MC password without the current one\0";
+    unsafe { MacConfirmOwner(reason.as_ptr().cast(), OWNER_CHECK_TIMEOUT_SECS) == 1 }
 }
 
 #[cfg(not(target_os = "macos"))]
