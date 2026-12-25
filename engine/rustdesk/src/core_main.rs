@@ -583,6 +583,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                 use crate::server::device_forward;
                 match args.get(1).and_then(|a| device_forward::option_value(a)) {
                     Some(value) if args.len() == 2 => {
+                        if let Some(problem) = crate::host_policy::refused_by_running_engine() {
+                            println!("set-device-forward failed: {problem}");
+                            return None;
+                        }
                         crate::host_policy::apply();
                         crate::ipc::set_option(device_forward::OPTION, value);
                         println!("Done!");

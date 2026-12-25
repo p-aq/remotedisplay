@@ -168,7 +168,14 @@ pub fn cli_set_host_option(args: &[String]) {
         return;
     };
     apply();
-    let mut options = running_options();
+    let mut options = match ask_running() {
+        Running::Options(options) => options,
+        Running::Off => Config::get_options(),
+        Running::Refused => {
+            println!("set-host-option failed: {REFUSED}");
+            return;
+        }
+    };
     if value.is_empty() {
         options.remove(key.as_str());
     } else {
@@ -186,21 +193,50 @@ pub fn cli_host_options() {
     println!("{}", report(&running_options()));
 }
 
-/// The running `--server`'s options, or this user's file while the service is off. Unlike
-/// `ipc::get_options` it stores nothing: the app reads it every 30 s, and a store would write
-/// the engine's copy over the file, a hand edit included.
+/// The running `--server`'s options, or this user's file while the service is off or doesn't
+/// answer. Unlike `ipc::get_options` it stores nothing: the app reads it every 30 s, and a store
+/// would write the engine's copy over the file, a hand edit included.
+fn running_options() -> HashMap<String, String> {
+    match ask_running() {
+        Running::Options(options) => options,
+        Running::Off | Running::Refused => Config::get_options(),
+    }
+}
+
+/// What the main IPC socket says.
+enum Running {
+    /// The running `--server`'s options.
+    Options(HashMap<String, String>),
+    /// No `--server` listens.
+    Off,
+    /// One listens but closed the connection, or didn't answer within a second.
+    Refused,
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn running_options() -> HashMap<String, String> {
+async fn ask_running() -> Running {
     use crate::ipc::{connect, Data};
-    if let Ok(mut conn) = connect(1000, "").await {
-        if conn.send(&Data::Options(None)).await.is_ok() {
-            if let Ok(Some(Data::Options(Some(options)))) = conn.next_timeout(1000).await {
-                return options;
-            }
+    let Ok(mut conn) = connect(1000, "").await else {
+        return Running::Off;
+    };
+    if conn.send(&Data::Options(None)).await.is_ok() {
+        if let Ok(Some(Data::Options(Some(options)))) = conn.next_timeout(1000).await {
+            return Running::Options(options);
         }
     }
-    Config::get_options()
+    Running::Refused
 }
+
+/// Why a setting can't reach a `--server` that refuses it. The host's main IPC socket answers
+/// only its own executable (decision 0043), so this is most likely the rdmcd of another copy of
+/// the server app; the change would otherwise look done and not be.
+pub(crate) fn refused_by_running_engine() -> Option<&'static str> {
+    matches!(ask_running(), Running::Refused).then_some(REFUSED)
+}
+
+const REFUSED: &str = "the running engine didn't answer: it answers only its own rdmcd, so \
+    another copy of Remote Display MC Server may have started it. Turn the service off and on \
+    in this app";
 
 /// `rdmcd --set-lan-password [--forgot]`, everything on stdin (an argument shows in `ps` for
 /// every user): while a password is set, the current one on the first line and the new one on
@@ -246,6 +282,10 @@ pub fn cli_set_lan_password(args: &[String]) {
         return;
     }
     if let Some(problem) = new_password_problem(&password) {
+        println!("set-lan-password failed: {problem}");
+        return;
+    }
+    if let Some(problem) = refused_by_running_engine() {
         println!("set-lan-password failed: {problem}");
         return;
     }
