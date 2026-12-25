@@ -33,10 +33,17 @@ all the configuration and status:
   *Installed* (decision 0027). While *Let controllers share their camera and microphone* is off,
   an installed Camera or Microphone says to turn sharing on, with *Turn On*, and isn't ticked.
 - **Connect from another device**: LAN and Tailscale `ip:port` with copy.
-- **Active sessions**: connected peers (lsof on the engine, port 21118), each shown by its
-  controller's name with the address under it once it has logged in
-  (`rdmc-sessions.json`; a peer still at the password shows only its address) +
-  *Disconnect all* (restarts the engine).
+- **Active sessions** (decision 0045): each logged-in session from `rdmc-sessions.json`, which
+  the engine rewrites every 2 s: the controller's name, its address, what the session can do
+  (screen control, screen view only, file transfer, terminal, TCP tunnel, camera view), since
+  when, and *End* (`rdmcd --close-session <id>`: the engine closes that session as RustDesk's
+  own Disconnect does, so the controller doesn't reconnect by itself; it can connect again
+  with the password). A peer that is connected (lsof on the engine, port 21118) but hasn't
+  logged in shows its address and *at the password*. *Disconnect all* restarts the engine.
+  When a controller logs in the app posts a notification (who, from where, what kind); macOS
+  asks whether to allow them the first time the service is wanted, and with notifications off
+  the window and the menu bar icon still show every session. While a session is open the
+  menu bar icon has a person beside it.
 - **Who can connect** (decision 0042): *Permanent password* (Set…/Change…, see the password
   sheet below); *Tailscale only* (off by default: writes the IP whitelist as Tailscale's
   address ranges, 100.64.0.0/10 and fd7a:115c:a1e0::/48, so connections from any other address
@@ -60,11 +67,15 @@ all the configuration and status:
   120 minutes without keyboard or mouse from the controller, so a camera call without typing
   counts as idle). *Disconnect all* and turning the service off stop the engine, which ends
   sessions without locking.
-- **Settings**: Open at Login. Forwarding itself comes with
+- **Settings**: Open at Login (turned on the first time the service is turned on, once: the
+  LaunchAgent starts the engine at every login, and without the app nothing in the menu bar
+  shows it; turned off while the service is on, the window says so). *Check for updates* (on;
+  see *Update notice*). Forwarding itself comes with
   the camera & audio forwarding spec's Phases 1 and 2. *Remove Camera and Microphone* shows while
   Remote Display Camera is installed or waiting for approval, or Remote Display Microphone is
   installed, and, once confirmed, removes whichever is there; the microphone with an admin prompt.
-- **About**: engine version, open logs, reveal configuration.
+- **About**: engine version, open logs, reveal configuration, *Uninstall Remote Display MC
+  Server…* (also in the menu bar menu; see *Uninstalling*).
 
 Opens by itself on startup if setup or password is missing; also on double-click on the app
 or a Dock click. While the window is open the app shows up in the Dock
@@ -158,26 +169,30 @@ as the UI, they share TCC permission attribution.
 
 ## Building
 
-1. **Engine** (in the fork's checkout, on the Mac):
+1. **Engine** (in this repository, on the Mac, with the toolchain of `tools/README.md` and
+   full Xcode for the `screencapturekit` feature):
    ```sh
-   cd engine/rustdesk   # the fork's snapshot
-   export PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/opt/homebrew/bin"
-   export LIBCLANG_PATH=/opt/homebrew/opt/llvm@17/lib VCPKG_ROOT=$HOME/vcpkg
-   export SDKROOT=$(xcrun --show-sdk-path)
-   export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $SDKROOT"
-   cargo build --release --bin rustdesk       # → target/release/rustdesk
+   cd engine/rustdesk
+   source <toolchains>/env.sh   # Rust, vcpkg's codec libraries, Xcode for this shell only
+   cargo build --locked --release --features hwcodec,screencapturekit --bin rustdesk
+   # → target/release/rustdesk
    ```
+   `screencapturekit` is what makes *host sound* the Mac's system audio. An engine built
+   without it sends no host sound at all, and the controller's Devices menu says host sound
+   is unavailable; it never sends the microphone instead (decision 0045).
 
 2. **App**:
    ```sh
    cd server-mac
-   make sign ENGINE_BIN=/path/to/target/release/rustdesk
+   make sign            # bundles ../engine/rustdesk/target/release/rustdesk
    # → .build/Remote Display MC Server.app
    ```
+   `ENGINE_BIN=<path>` bundles another engine binary; give it only one you built from
+   reviewed source.
 
 `make sign` signs with the team's identity chosen by `sign-identity.sh` (see
 *Signing* below), so TCC permissions survive rebuilds; without one it signs ad-hoc and the
-permissions have to be granted again after every rebuild.
+permissions have to be granted again after every rebuild (see *Ad hoc builds*).
 
 To bundle Remote Display Camera, give the two provisioning profiles that match that
 identity's certificate, one for the app (`io.github.p-aq.rdmc.server`, with the System
@@ -260,11 +275,46 @@ Full setup and usage flow, as seen on the Tart test bench (resized; originals in
 ## Update notice
 
 At launch and every 6 hours the app asks the GitHub API for the latest release
-(`releases/latest`, one small request, User-Agent `RemoteDisplayMCServer/<version>`) and, if
+(`GET https://api.github.com/repos/p-aq/remotedisplay/releases/latest`, one small request whose
+only detail of this Mac is the User-Agent `RemoteDisplayMCServer/<version>`; GitHub also sees
+the network's internet address and the time) and, if
 the tag is newer than `CFBundleShortVersionString` (four numbers, the fourth being the fork's
 release: decision 0035), shows *Version X is available* with a
-*Download* link in the header. Updating stays manual. The clients do the same once per launch
-on their home screen.
+*Download* link in the header. Updating stays manual: nothing is downloaded or installed.
+*Check for updates* in Settings turns it off (decision 0045); the engine's own update check
+stays off (`enable-check-update = 'N'`, decision 0042). This is the server's only automatic
+connection to the internet. The clients ask once per launch on their home screen.
+
+## Uninstalling
+
+*Uninstall Remote Display MC Server…* (menu bar menu, or About in the window) lists what it
+will remove, then (decision 0045): removes Remote Display Camera and Microphone if installed
+(macOS asks for an administrator for the microphone), turns the service off, removes the
+login item, and runs the bundled `uninstall.sh --server`, which stops this bundle's engine,
+unloads and deletes the LaunchAgent, deletes the logs, the status files, the per-user IPC
+folder, the `RemoteDisplayMC` settings folder (unless the controller app stays installed: they
+share it) and the login Keychain item *Remote Display MC Server*. It ends with what is left for
+you: the Screen Recording, Accessibility and Local Network entries in System Settings, which
+outlast the app (a button opens them), and the app itself, which it moves to the Trash if you
+leave that ticked.
+
+Without the app, from a terminal: `tools/mac/uninstall.sh` (both apps), `--server` or
+`--controller` for one, `--dry-run` to list without changing anything, `--no-sudo` to leave
+the microphone driver, which otherwise needs `sudo` (you type the password). It touches only
+this user's processes and home folder, and unloads a LaunchAgent only when the loaded one is
+this home's plist.
+
+## Logs
+
+`~/Library/Logs/RemoteDisplayMC/<command>/` holds the engine's own logs, at info level, a new
+file each day or at 4 MB, at most 10 per folder (decision 0045; `RUST_LOG=debug` for more).
+They hold controller addresses and names, option changes and this account's name, never
+passwords or the stored hash. The reports the app asks for every few seconds
+(`--host-options`, `--host-key-fingerprint`, `--check-perms`, `--version`) write none.
+`~/Library/Logs/RemoteDisplayMCServer/engine.log` is what launchd catches from the engine's
+output; the engine moves it to `engine.log.1` past 2 MB (at start and every 30 minutes), and
+the app does the same with its own `app.log` past 1 MB at launch. Before sending a log with a
+bug report, remove the addresses you don't want to share.
 
 ## Signing
 
@@ -296,4 +346,27 @@ entitlements, before `rdmcd`: coreaudiod loads it, and codesign doesn't count
 
 Release builds (`release/release-mac.sh`) are notarized with Apple and stapled; the
 Developer ID identity lives in a dedicated keychain on the build Mac, see
-`release/README.md`.
+`release/README.md`. `unlock-signing-keychain.sh` unlocks it with the password from
+`signing.env` through standard input, never as an argument (decision 0045).
+
+## Ad hoc builds
+
+Without a team, `make sign` signs ad hoc (decision 0045): the app and `rdmcd` with the
+identifier `io.github.p-aq.rdmc.server.adhoc` and the microphone driver with
+`io.github.p-aq.rdmc.server.mic.adhoc`, which no release uses, all with the hardened runtime
+(no other program's code can be loaded into them). The Makefile writes the driver's code
+directory hashes (one per architecture) into the app's `Info.plist`, which the app's signature
+seals; at launch the app checks that its bundle on disk is still the code that runs before it
+believes them, and root installs Remote Display Microphone only if the copy it checks has one
+of those hashes. The engine's IPC check pins its own code directory hash (decision 0044).
+
+What an ad hoc build doesn't give you: an identity that lasts. Every rebuild is new code, so
+Screen Recording and Accessibility have to be granted again, and old entries stay in System
+Settings until you remove them. macOS keeps those grants by bundle identifier, which an ad hoc
+build shares with the release (`io.github.p-aq.rdmc.server`): installing one over the other
+replaces the other's grants. And anything running as you can replace the whole app before
+you open it, as with anything in a folder you can write; the replacement is new code without
+the old one's grants, so macOS asks for the permissions again, which is the sign to look for.
+Gatekeeper doesn't check a build you made yourself (the build removes the quarantine flag).
+For lasting permissions and the team-pinned driver check, sign with a free Apple Development
+certificate and `RD_TEAM_ID` (see *Signing*).

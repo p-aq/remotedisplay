@@ -192,6 +192,35 @@ pub fn cli_set_host_option(args: &[String]) {
     }
 }
 
+/// `rdmcd --close-session <id>`: the server app's End for one session (decision 0045). The
+/// running `--server` ends it as the connection manager's Disconnect would.
+pub fn cli_close_session(args: &[String]) {
+    let [_, id] = args else {
+        println!("close-session failed: use --close-session <id>");
+        return;
+    };
+    match ask_running_to(IPC_CLOSE_SESSION, id.to_owned()) {
+        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Err(err)) => println!("close-session failed: {err}"),
+        Asked::Refused => println!("close-session failed: {REFUSED}"),
+        Asked::Off => println!("close-session failed: the service is off, so no one is connected"),
+    }
+}
+
+/// In the running `--server`: ends the logged-in session `payload` names.
+fn close_session(payload: &str) -> Result<(), String> {
+    let id: i32 = payload
+        .trim()
+        .parse()
+        .map_err(|_| format!("{payload:?} is not a session id"))?;
+    if crate::server::session_names::close(id) {
+        log::info!("host policy: session {id} ended from the server app (decision 0045)");
+        Ok(())
+    } else {
+        Err(format!("no logged-in session has id {id}; it may have ended already"))
+    }
+}
+
 /// While the service is off: the owner check here, then the file.
 fn set_host_option_in_file(key: &str, value: &str) -> Result<(), String> {
     let mut options = Config::get_options();
@@ -368,6 +397,9 @@ const NOT_CONFIRMED: &str = "macOS didn't confirm this Mac's owner";
 /// password (or none, for macOS's owner check), and one server app setting (decision 0044).
 pub(crate) const IPC_SET_PASSWORD: &str = "rdmc-set-permanent-password";
 pub(crate) const IPC_SET_HOST_OPTION: &str = "rdmc-set-host-option";
+/// Ends one logged-in session, by the id rdmc-sessions.json gives it (decision 0045). No owner
+/// check: it only takes access away.
+pub(crate) const IPC_CLOSE_SESSION: &str = "rdmc-close-session";
 /// "Y" once a password was set through the engine's own check, which needs PASSWORD_MIN_CHARS:
 /// the server app suggests a longer password while it isn't.
 const STRONG_PASSWORD: &str = "rd-password-strong";
@@ -455,6 +487,11 @@ pub(crate) async fn guard_ipc(data: &crate::ipc::Data, stream: &mut crate::ipc::
         }
         Data::Config((name, Some(payload))) if name == IPC_SET_HOST_OPTION => {
             let result = set_host_option_running(payload).await;
+            reply(stream, name, result).await;
+            true
+        }
+        Data::Config((name, Some(payload))) if name == IPC_CLOSE_SESSION => {
+            let result = close_session(payload);
             reply(stream, name, result).await;
             true
         }

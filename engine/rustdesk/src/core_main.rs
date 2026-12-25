@@ -203,7 +203,19 @@ pub fn core_main() -> Option<CoreMainAction> {
             log_name = name;
         }
     }
-    hbb_common::init_log(false, &log_name);
+    // remotedisplay: the reports the server app asks for every few seconds write no log file of
+    // their own: each run would start a new one (decision 0045).
+    #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+    let log_name = if crate::log_files::is_polled_report(&log_name) {
+        None
+    } else {
+        Some(log_name)
+    };
+    #[cfg(not(all(target_os = "macos", not(feature = "flutter"))))]
+    let log_name = Some(log_name);
+    if let Some(log_name) = log_name {
+        hbb_common::init_log(false, &log_name);
+    }
 
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
@@ -447,7 +459,6 @@ pub fn core_main() -> Option<CoreMainAction> {
                     // this file every 2s, never sees a torn/partial JSON (which would
                     // make its permission checklist flicker and could trigger a mid-
                     // session engine restart).
-                    let tmp = format!("{}.tmp", path);
                     // remotedisplay: plus the owner's switch (decision 0009). Booleans
                     // only: the app reads this file as [String: Bool].
                     let fwd = crate::server::device_forward::is_allowed();
@@ -455,31 +466,23 @@ pub fn core_main() -> Option<CoreMainAction> {
                         "{{\"accessibility\":{},\"screen\":{},\"device_forward\":{}}}",
                         acc, scr, fwd
                     );
-                    if std::fs::write(&tmp, &body).is_ok() {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
+                    write_status_file(&path, &body);
                     // remotedisplay: who is sending a camera or microphone, in its own
                     // file, for the app's menu and badge (decision 0009).
                     let path = format!(
                         "{}/Library/Application Support/rdmc-forwarding.json",
                         home
                     );
-                    let tmp = format!("{}.tmp", path);
-                    let body = crate::server::device_forward::forwarding_json();
-                    if std::fs::write(&tmp, &body).is_ok() {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
-                    // remotedisplay: who is connected, by name, for the app's Active
-                    // sessions and menu (decision 0009).
+                    write_status_file(&path, &crate::server::device_forward::forwarding_json());
+                    // remotedisplay: who is connected, by name and kind of session, for the
+                    // app's Active sessions, menu and notifications (decisions 0009, 0045).
                     let path = format!(
                         "{}/Library/Application Support/rdmc-sessions.json",
                         home
                     );
-                    let tmp = format!("{}.tmp", path);
-                    let body = crate::server::session_names::sessions_json();
-                    if std::fs::write(&tmp, &body).is_ok() {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
+                    write_status_file(&path, &crate::server::session_names::sessions_json());
+                    // remotedisplay: launchd's engine.log has no rotation of its own (0045).
+                    crate::log_files::rotate_stderr_file_if_due();
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 });
                 // remotedisplay: ALL input on macOS (mouse/keyboard) is dispatched to
@@ -612,6 +615,10 @@ pub fn core_main() -> Option<CoreMainAction> {
             if !is_cli_setting_change_disabled() {
                 crate::host_policy::cli_set_host_option(&args);
             }
+            return None;
+        } else if args[0] == "--close-session" {
+            // remotedisplay: the server app's End for one session (decision 0045).
+            crate::host_policy::cli_close_session(&args);
             return None;
         } else if args[0] == "--host-options" {
             // remotedisplay: the settings in effect, for the server app's window (decision 0042).
@@ -1105,6 +1112,30 @@ fn parse_silent_install_args(args: &[String]) -> (Option<bool>, bool) {
 fn is_quick_support_exe(exe: &str) -> bool {
     let exe = exe.to_lowercase();
     exe.contains("-qs-") || exe.contains("-qs.exe") || exe.contains("_qs.exe")
+}
+
+/// remotedisplay: one of the status files the server app reads (decision 0009), whole or not
+/// at all (temp file + rename: the app, which reads it every 2 s, never sees a torn JSON) and
+/// readable by this user only, whatever the folder's or the umask's modes (decision 0045).
+#[cfg(all(target_os = "macos", not(feature = "flutter")))]
+fn write_status_file(path: &str, body: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let tmp = format!("{}.tmp", path);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| {
+            // A temp file an older engine left has its old mode: create() keeps it.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(body.as_bytes())
+        });
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 // remotedisplay: headless connection manager for builds without flutter (no sciter).

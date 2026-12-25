@@ -452,7 +452,14 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                 path.push(_name);
             }
             use flexi_logger::*;
-            if let Ok(x) = Logger::try_with_env_or_str("debug,reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn") {
+            // remotedisplay: on a Mac, info rather than debug, and a smaller cap (decision 0045):
+            // the host's log is a history of who connected from where, and debug adds option
+            // changes and per-packet detail nobody reads. RUST_LOG still overrides the level.
+            #[cfg(target_os = "macos")]
+            let (level, max_size, keep) = ("info", 4 * 1024 * 1024, 10);
+            #[cfg(not(target_os = "macos"))]
+            let (level, max_size, keep) = ("debug", 16 * 1024 * 1024, 90);
+            if let Ok(x) = Logger::try_with_env_or_str(format!("{level},reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn")) {
                 logger_holder = x
                     .log_to_file(FileSpec::default().directory(path))
                     .write_mode(if _is_async {
@@ -466,7 +473,7 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                         // without limit, so whoever can drive a hot log site — a peer sending
                         // malformed packets, a socket erroring in a retry loop — decides how
                         // much disk this uses. Bounding it here covers every call site at once.
-                        Criterion::AgeOrSize(Age::Day, 16 * 1024 * 1024),
+                        Criterion::AgeOrSize(Age::Day, max_size),
                         Naming::Timestamps,
                         // 90 files is ~90 days for any machine that stays under the
                         // size criterion — i.e. every ordinary install, on every platform this
@@ -474,7 +481,7 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                         // (a count cannot outrun a flood; only the rate limits at the log sites
                         // can) at the price of multiplying steady-state retention and disk for
                         // everyone.
-                        Cleanup::KeepLogFiles(90),
+                        Cleanup::KeepLogFiles(keep),
                     )
                     .start()
                     .ok();

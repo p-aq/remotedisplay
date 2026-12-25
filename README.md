@@ -55,7 +55,15 @@ themselves are the Mac's business (add virtual ones with
 - **No accounts, no cloud, no IDs.** Direct, encrypted connection over your LAN or VPN
   (Tailscale works well), with a password you set. With no server to vouch for the Mac, the
   client remembers its key the first time, once you have compared it with the one the server
-  shows, and refuses a changed one. Nothing leaves your network.
+  shows, and refuses a changed one. Sessions never leave your network. The one thing that
+  does: the server app asks GitHub for the latest release at launch and every 6 hours, which
+  shows GitHub this network's internet address and the app's version (an off switch in its
+  window; decision 0045).
+- **You see who is connected.** When a controller logs in, the Mac shows a notification
+  (who, from which address, and whether it is screen control, view only, terminal, file
+  transfer or a tunnel), the menu bar icon gets a person while a session is open, and the
+  server's window lists each session with *End*. The server app's *Uninstall* removes the
+  service and its files (decision 0045).
 - **The Mac's owner decides what a client can do.** Screen, keyboard and mouse, clipboard,
   sound and privacy mode are on; terminal, file transfer, TCP tunnels and restarting the Mac
   are off unless turned on in the server's window, which also has *View only*, *Tailscale

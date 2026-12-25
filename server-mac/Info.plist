@@ -42,10 +42,6 @@
     <array>
         <string>_rdprobe._udp</string>
     </array>
-    <key>NSBonjourServices</key>
-    <array>
-        <string>_rdprobe._udp</string>
-    </array>
     <key>NSHumanReadableCopyright</key>
     <string>Remote Display MC, an independent fork of Remote Display (copyright © 2026 Samuel Rioja), built on RustDesk. Licensed under AGPL-3.0.</string>
 </dict>

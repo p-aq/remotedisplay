@@ -314,35 +314,52 @@ struct MainWindowView: View {
 
     private var sessionsSection: some View {
         Section {
-            if c.sessions.isEmpty {
+            if c.liveSessions.isEmpty && c.sessions.isEmpty {
                 Text(c.serviceRunning ? "No one is connected" : "Service is off")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(c.sessions, id: \.self) { peer in
+                // Logged in: who, from where, what they can do, since when, and End (0045).
+                ForEach(c.liveSessions) { session in
                     HStack {
-                        Image(systemName: "laptopcomputer.and.arrow.down").foregroundStyle(.green)
-                        // A peer the engine hasn't named (still at the password, or an older
-                        // engine) shows its address alone.
-                        if let name = c.controllerName(peer) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(name).font(.system(size: 13, weight: .medium))
-                                Text(peer).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text(peer).font(.system(size: 13, design: .monospaced))
+                        Image(systemName: session.kind == "control" ? "laptopcomputer.and.arrow.down" : "eye")
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.controllerName(session.address) ?? "Unnamed controller")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("\(session.address) · \(session.kindLabel) · since \(SessionNotifier.time(session.since))")
+                                .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("connected").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Button("End") { c.endSession(session) }.controlSize(.small)
+                    }
+                }
+                // Connected but not logged in: they see nothing of this Mac yet.
+                ForEach(c.connectionsAtThePassword, id: \.self) { peer in
+                    HStack {
+                        Image(systemName: "lock").foregroundStyle(.secondary)
+                        Text(peer).font(.system(size: 13, design: .monospaced))
+                        Spacer()
+                        Text("at the password").font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                 }
                 Button("Disconnect all", role: .destructive) { c.disconnectAll() }
+            }
+            if c.notificationsDenied {
+                HStack {
+                    Text("Notifications are off for this app: sessions show only here and as the person in the menu bar icon.")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Notification Settings…") { SessionNotifier.openSettings() }.controlSize(.small)
+                }
             }
         } header: {
             HStack {
                 Text("Active sessions")
                 Spacer()
-                if !c.sessions.isEmpty { Text("\(c.sessions.count)").foregroundStyle(.secondary) }
+                if !c.liveSessions.isEmpty { Text("\(c.liveSessions.count)").foregroundStyle(.secondary) }
             }
+        } footer: {
+            Text("End closes one session; the controller can connect again with the password. If you don't know who it was, change the password too.")
         }
     }
 
@@ -352,6 +369,14 @@ struct MainWindowView: View {
         Section("Settings") {
             Toggle("Open at Login", isOn: Binding(
                 get: { c.launchAtLogin }, set: { c.setLaunchAtLogin($0) }))
+            if c.serviceRunning && !c.launchAtLogin {
+                Text("The service starts at every login, but this app doesn't: after a restart nothing in the menu bar shows that this Mac accepts connections, or who is connected.")
+                    .font(.system(size: 11.5)).foregroundStyle(.orange)
+            }
+            Toggle("Check for updates", isOn: Binding(
+                get: { c.updateCheckEnabled }, set: { c.updateCheckEnabled = $0 }))
+            Text("At launch and every 6 hours the app asks api.github.com for this fork's latest release, sending its version; GitHub sees this Mac's internet address. Nothing is downloaded or installed.")
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
             let camera = [.installed, .awaitingApproval].contains(c.cameraState)
             let microphone = [.installed, .outdated].contains(c.microphoneState)
             if camera || microphone {
@@ -521,6 +546,11 @@ struct MainWindowView: View {
                 Text("Configuration")
                 Spacer()
                 Button("Reveal in Finder") { c.revealConfig() }.controlSize(.small)
+            }
+            HStack {
+                Text("Uninstall")
+                Spacer()
+                Button("Uninstall Remote Display MC Server…") { c.uninstall() }.controlSize(.small)
             }
         }
     }

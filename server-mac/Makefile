@@ -12,10 +12,12 @@ MACOS_DIR   = $(CONTENTS)/MacOS
 RES_DIR     = $(CONTENTS)/Resources
 INFO_PLIST  = Info.plist
 
-# The engine binary (server, no flutter). Built separately with:
-#   cargo build --release --bin rustdesk   (in the fork)
-# Copied into the bundle as rdmcd.
-ENGINE_BIN ?= $(HOME)/dev/rustdesk/target/release/rustdesk
+# The engine binary (server, no flutter), from this repository's engine. Built separately, in
+# engine/rustdesk with toolchains/env.sh sourced (tools/README.md), with:
+#   cargo build --locked --release --features hwcodec,screencapturekit --bin rustdesk
+# Without screencapturekit the engine sends no host sound at all (decision 0045). Copied into
+# the bundle as rdmcd. Point ENGINE_BIN elsewhere only at a binary you built from reviewed source.
+ENGINE_BIN ?= $(CURDIR)/../engine/rustdesk/target/release/rustdesk
 
 # STABLE signing identity (TCC permissions survive rebuilds), chosen by TEAM through
 # sign-identity.sh: one team only (Developer ID Application if present,
@@ -30,6 +32,9 @@ TEAM_ID := $(shell ./team-id.sh)
 endif
 SIGN_ID ?= $(shell ./sign-identity.sh $(TEAM_ID))
 CODE_ID := io.github.p-aq.rdmc.server
+# An ad hoc build signs with identifiers of its own, which no release uses: a requirement
+# written for a release's identifier can never be met by an ad hoc build (decision 0045).
+ADHOC_ID := $(CODE_ID).adhoc
 # Explicit designated requirement keyed on identifier + team only. codesign's default one also
 # pins the certificate KIND (Apple Development vs Developer ID), and TCC stores that requirement
 # when a permission is granted: switching kinds would invalidate Screen Recording and
@@ -126,6 +131,9 @@ bundle: build driver $(if $(filter yes,$(CAMERA)),camera)
 	@chmod +x "$(MACOS_DIR)/rdmcd"
 	@cp "$(INFO_PLIST)" "$(CONTENTS)/Info.plist"
 	@test -f AppIcon.icns && cp AppIcon.icns "$(RES_DIR)/AppIcon.icns" || true
+	@# The app's Uninstall runs it (decision 0045).
+	@cp ../tools/mac/uninstall.sh "$(RES_DIR)/uninstall.sh"
+	@chmod 755 "$(RES_DIR)/uninstall.sh"
 	@mkdir -p "$(DRIVER_BUNDLE)/Contents/MacOS" "$(DRIVER_BUNDLE)/Contents/Resources"
 	@cp "$(DRIVER_BIN)" "$(DRIVER_BUNDLE)/Contents/MacOS/$(DRIVER_NAME)"
 	@cp AudioDriver/Info.plist "$(DRIVER_BUNDLE)/Contents/Info.plist"
@@ -155,9 +163,22 @@ endif
 endif
 ifeq ($(strip $(SIGN_ID)),)
 	@echo "WARNING: no stable identity — ad-hoc signing (TCC permissions are invalidated on every rebuild)"
+	@# What an ad hoc build does and doesn't protect: server-mac/README.md, "Ad hoc builds".
 	@# --deep doesn't count Library/Audio as nested code, so the driver is signed on its own.
-	@codesign --sign - --identifier "$(DRIVER_ID)" --options runtime --force "$(DRIVER_BUNDLE)"
-	@codesign --sign - --options runtime --entitlements Entitlements.plist --force --deep "$(APP_BUNDLE)"
+	@codesign --sign - --identifier "$(DRIVER_ID).adhoc" --options runtime --force "$(DRIVER_BUNDLE)"
+	@# The driver's code directory hash per architecture, in the app's Info.plist, which the
+	@# app's own signature seals: root installs only that driver (decision 0045).
+	@/usr/libexec/PlistBuddy -c 'Delete :RDMicrophoneDriverCDHashes' "$(CONTENTS)/Info.plist" 2>/dev/null || true
+	@/usr/libexec/PlistBuddy -c 'Add :RDMicrophoneDriverCDHashes array' "$(CONTENTS)/Info.plist"
+	@for arch in arm64 x86_64; do \
+	  h=$$(codesign -dvvv --arch $$arch "$(DRIVER_BUNDLE)" 2>&1 | sed -n 's/^CDHash=//p'); \
+	  test -n "$$h" || { echo "ERROR: no $$arch code directory hash for the driver"; exit 1; }; \
+	  /usr/libexec/PlistBuddy -c "Add :RDMicrophoneDriverCDHashes: string $$h" "$(CONTENTS)/Info.plist"; \
+	done
+	@codesign --sign - --identifier "$(ADHOC_ID)" --options runtime --entitlements Entitlements.plist --force "$(MACOS_DIR)/rdmcd"
+	@codesign --sign - --identifier "$(ADHOC_ID)" --options runtime --entitlements Entitlements.plist --force "$(MACOS_DIR)/$(APP_NAME)"
+	@codesign --sign - --identifier "$(ADHOC_ID)" --options runtime --entitlements Entitlements.plist --force "$(APP_BUNDLE)"
+	@codesign --verify --deep --strict "$(APP_BUNDLE)"
 else
 	@echo "Signing with stable identity: $(SIGN_ID)  (id=$(CODE_ID))"
 	@./unlock-signing-keychain.sh || true

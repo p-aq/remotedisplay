@@ -20,8 +20,9 @@ use magnum_opus::Application::LowDelay;
 use magnum_opus::{Channels::*, Encoder};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// remotedisplay: the decision is plain logic, so its tests also run without the feature.
-#[cfg(any(test, feature = "screencapturekit"))]
+// remotedisplay: the decision is plain logic, so its tests also run without the feature. A
+// Mac without the feature uses it too: host sound is then off, never the microphone (0045).
+#[cfg(any(test, feature = "screencapturekit", target_os = "macos"))]
 mod host_sound;
 
 pub const NAME: &'static str = "audio";
@@ -195,11 +196,17 @@ pub fn is_screen_capture_kit_available() -> bool {
 
 /// remotedisplay: whether a controller can hear this Mac's sound, for its Devices menu
 /// (host_sound.rs, decision 0028).
-#[cfg(all(target_os = "macos", feature = "screencapturekit"))]
+/// Built without the screencapturekit feature, a Mac has no system audio to send: the
+/// controller's menu then says host sound is unavailable (decision 0045).
+#[cfg(target_os = "macos")]
 pub fn host_sound_status() -> &'static str {
+    #[cfg(feature = "screencapturekit")]
+    let screen_capture_kit = is_screen_capture_kit_available();
+    #[cfg(not(feature = "screencapturekit"))]
+    let screen_capture_kit = false;
     host_sound::status(
         &get_audio_input(),
-        is_screen_capture_kit_available(),
+        screen_capture_kit,
         crate::platform::macos::is_can_screen_recording(false),
     )
 }
@@ -457,10 +464,40 @@ mod cpal_impl {
         Ok((device, format))
     }
 
-    #[cfg(not(any(windows, feature = "screencapturekit")))]
+    #[cfg(not(any(windows, target_os = "macos", feature = "screencapturekit")))]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
         let audio_input = super::get_audio_input();
         get_audio_input(&audio_input)
+    }
+
+    /// remotedisplay: a Mac engine built without the screencapturekit feature has no system
+    /// audio. Upstream then records the default input, the microphone, as "host sound"; this
+    /// sends nothing instead and says why (decision 0045). A voice call or an input the owner
+    /// named stays as with the feature.
+    #[cfg(all(target_os = "macos", not(feature = "screencapturekit")))]
+    fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
+        let audio_input = super::get_audio_input();
+        match super::host_sound::source(
+            super::get_voice_call_input_device().is_some(),
+            &audio_input,
+            false,
+        ) {
+            super::host_sound::Source::VoiceCall(device) => get_audio_input(&device),
+            super::host_sound::Source::Named(name) => {
+                let (device, format) = get_audio_input(&name)?;
+                if device.name().unwrap_or_default() != name {
+                    bail!(
+                        "audio input \"{}\" not found; not falling back to another input",
+                        name
+                    );
+                }
+                Ok((device, format))
+            }
+            _ => bail!(
+                "host sound is off: this engine was built without the screencapturekit \
+                 feature, and it never sends the microphone instead"
+            ),
+        }
     }
 
     fn get_audio_input(audio_input: &str) -> ResultType<(Device, SupportedStreamConfig)> {

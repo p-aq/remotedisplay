@@ -14,8 +14,10 @@ struct RemoteDisplayServerApp: App {
         } label: {
             let c = appDelegate.controller
             let symbol = c.isReady ? "display" : "display.trianglebadge.exclamationmark"
-            // A camera or mic badge while a controller is sending (spec, What the user sees).
-            let badges = (c.cameraSender == nil ? [] : ["video.fill"])
+            // A person while someone is logged in (decision 0045), and a camera or mic badge
+            // while a controller is sending (spec, What the user sees).
+            let badges = (c.liveSessions.isEmpty ? [] : ["person.fill"])
+                + (c.cameraSender == nil ? [] : ["video.fill"])
                 + (c.microphoneSender == nil ? [] : ["mic.fill"])
             if badges.isEmpty {
                 Image(systemName: symbol)

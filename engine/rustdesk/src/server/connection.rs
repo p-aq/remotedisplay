@@ -716,7 +716,8 @@ impl Connection<'_> {
             voice_calling: false,
             audio_gate: Default::default(),
             device_forward: super::device_forward::Forwards::new(id),
-            session_name: super::session_names::SessionName::new(id, addr),
+            // Its channel from the connection manager: the server app's End uses it (0045).
+            session_name: super::session_names::SessionName::new(id, addr, tx_from_cm.clone()),
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -2045,8 +2046,10 @@ impl Connection<'_> {
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
-        // remotedisplay: the server app names this controller from now on (session_names.rs).
-        self.session_name.logged_in(&self.lr.my_name);
+        // remotedisplay: the server app names this controller, and says what it can do, from
+        // now on (session_names.rs, decision 0045).
+        self.session_name
+            .logged_in(&self.lr.my_name, self.session_kind());
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
@@ -2198,7 +2201,7 @@ impl Connection<'_> {
         platform_additions.extend(self.device_forward.capabilities(&self.lr.my_name));
         // remotedisplay: whether the controller can hear this Mac's sound, for its
         // Devices menu (decision 0028).
-        #[cfg(all(target_os = "macos", feature = "screencapturekit"))]
+        #[cfg(target_os = "macos")]
         platform_additions.insert(
             "rd_host_sound".into(),
             json!(super::audio_service::host_sound_status()),
@@ -2465,6 +2468,27 @@ impl Connection<'_> {
     }
 
     #[inline]
+    /// remotedisplay: what this session can do, for the server app (decision 0045). A screen
+    /// session without the keyboard is "view".
+    fn session_kind(&self) -> super::session_names::Kind {
+        use super::session_names::Kind;
+        if self.file_transfer.is_some() {
+            Kind::FileTransfer
+        } else if self.is_port_forward() {
+            Kind::PortForward
+        } else if self.view_camera {
+            Kind::ViewCamera
+        } else if self.terminal {
+            Kind::Terminal
+        } else if self.keyboard
+            && Self::is_permission_enabled_locally(keys::OPTION_ENABLE_KEYBOARD)
+        {
+            Kind::Control
+        } else {
+            Kind::View
+        }
+    }
+
     fn is_port_forward(&self) -> bool {
         self.port_forward_socket.is_some() || self.port_forward_mux.is_some()
     }
