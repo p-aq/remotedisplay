@@ -72,6 +72,27 @@ use ipc_auth::{
 };
 #[cfg(target_os = "macos")]
 use ipc_auth::authorize_user_server_process;
+// remotedisplay: IPC peers by code signature (decision 0044).
+#[cfg(target_os = "macos")]
+pub(crate) use ipc_auth::authorize_macos_ipc_peer;
+
+/// remotedisplay: `connect` found a listener this program may not talk to (another program's
+/// code, or a folder that isn't the user's own; decision 0044). Unlike a missing socket, an
+/// engine may well be running: a caller must not take it for "off" and write the file instead.
+#[derive(Debug)]
+pub struct ListenerRefused(pub String);
+
+impl std::fmt::Display for ListenerRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the IPC listener isn't this engine's own: {}", self.0)
+    }
+}
+
+impl std::error::Error for ListenerRefused {}
+
+pub fn is_listener_refused(err: &hbb_common::anyhow::Error) -> bool {
+    err.downcast_ref::<ListenerRefused>().is_some()
+}
 #[cfg(windows)]
 use ipc_auth::{
     authorize_windows_main_ipc_connection, is_windows_main_or_service_ipc,
@@ -874,7 +895,46 @@ impl Drop for CheckIfRestart {
     }
 }
 
+/// remotedisplay: the permanent password write the main socket's handler does, for the host
+/// policy's own message too (decision 0044). True once stored.
+pub(crate) async fn apply_permanent_password(value: String) -> bool {
+    if Config::is_disable_change_permanent_password() {
+        log::warn!("Changing permanent password is disabled");
+        return false;
+    }
+    let affected = crate::trusted_devices::config::changes_password(&value);
+    match crate::trusted_devices::config::update_auth(affected, move || {
+        crate::trusted_devices::config::set_password(&value)
+    })
+    .await
+    {
+        Ok(updated) => updated,
+        Err(error) => {
+            log::error!("Password change rejected: {error}");
+            false
+        }
+    }
+}
+
+/// remotedisplay: the options write the main socket's handler does, for the host policy's own
+/// message too (decision 0044).
+pub(crate) async fn apply_options(value: HashMap<String, String>) -> Result<(), String> {
+    let _chk = CheckIfRestart::new();
+    let _nat = CheckTestNatType::new();
+    if let Some(v) = value.get("privacy-mode-impl-key") {
+        crate::privacy_mode::switch(v);
+    }
+    crate::trusted_devices::config::update_options(value)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn handle(data: Data, stream: &mut Connection) {
+    // remotedisplay: what the host's main socket hands out and accepts, whoever asks (0044).
+    #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+    if crate::host_policy::guard_ipc(&data, stream).await {
+        return;
+    }
     match data {
         Data::SystemInfo(_) => {
             let info = format!(
@@ -1610,6 +1670,16 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
             return unix_credentials::verified_main(ms_timeout, uid).await;
         }
         let path = Config::ipc_path(postfix);
+        // remotedisplay: talk only to this user's engine, running this process's own code
+        // (decision 0044).
+        #[cfg(target_os = "macos")]
+        {
+            let conn = connect_with_path(ms_timeout, &path).await?;
+            ipc_auth::verify_macos_ipc_listener(&conn, &path, postfix)
+                .map_err(|err| hbb_common::anyhow::Error::new(ListenerRefused(err.to_string())))?;
+            return Ok(conn);
+        }
+        #[cfg(not(target_os = "macos"))]
         return connect_with_path(ms_timeout, &path).await;
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2158,6 +2228,13 @@ pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
     let _nat = CheckTestNatType::new();
     let affected = crate::trusted_devices::config::changes_authentication(&value);
     let connection = connect(1000, "").await;
+    // remotedisplay: an engine this program may not talk to runs; the file isn't ours to
+    // write behind its back (decision 0044).
+    if let Err(err) = &connection {
+        if is_listener_refused(err) {
+            bail!("{err}");
+        }
+    }
     if affected && connection.is_err() {
         bail!("The host is unavailable; authentication settings were not changed");
     }
@@ -2173,6 +2250,11 @@ pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
             Ok(Some(Data::SecurityConfigError(error))) => bail!(error),
             Err(error) if affected => return Err(error),
             _ if affected => bail!("The host did not confirm the configuration update"),
+            // remotedisplay: the host confirms every write it applies; without that it didn't
+            // apply this one, so don't report it done (decision 0044).
+            #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+            _ => bail!("The running engine didn't apply the change"),
+            #[cfg(not(all(target_os = "macos", not(feature = "flutter"))))]
             _ => {}
         }
         cache_ipc_options(value);

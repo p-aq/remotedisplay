@@ -860,10 +860,14 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
                 match result {
                     Ok(stream) => {
                         log::debug!("Got new connection");
-                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(
-                            Connection::new(stream),
-                            cm.clone(),
-                        ));
+                        let stream = Connection::new(stream);
+                        // remotedisplay: only this user's engine, running this process's own
+                        // code, talks to the connection manager (decision 0044).
+                        #[cfg(target_os = "macos")]
+                        if !crate::ipc::authorize_macos_ipc_peer(&stream, "_cm") {
+                            continue;
+                        }
+                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(stream, cm.clone()));
                     }
                     Err(err) => {
                         log::error!("Couldn't get cm client: {:?}", err);

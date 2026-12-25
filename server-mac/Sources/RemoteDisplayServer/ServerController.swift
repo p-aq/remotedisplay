@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 import Observation
 import ServiceManagement
@@ -34,14 +33,19 @@ final class ServerController {
     /// rdmc-sessions.json, which the engine rewrites every 2 s (decision 0009).
     /// Empty when the service is off. `sessions` stays the list: this only names its peers.
     var sessionNames: [String: String] = [:]
-    /// Whether a permanent password is set (RemoteDisplayMC.toml → password not empty).
+    /// Whether a permanent password is set, from the engine's report (`rd-password-set`): the
+    /// engine keeps the password in the login Keychain, not in a file this app reads
+    /// (decision 0044).
     var passwordSet = false
-    /// The stored password isn't one this app set with the 12-character minimum (decision
-    /// 0042): set before 1.0.16-paq.2, or by another route. It keeps working; the window
-    /// suggests a longer one.
+    /// The stored password wasn't set through the engine's own check with the 12-character
+    /// minimum (decision 0042): set before 1.0.16-paq.2, or by another route. It keeps working;
+    /// the window suggests a longer one.
     var passwordNeedsUpgrade = false
     static let passwordMinimum = 12
-    private static let strongPasswordKey = "strongPasswordStorage"
+    /// How long a change may wait for macOS's owner check (Touch ID or the login password),
+    /// which the engine shows for a change that weakens this Mac (decision 0044): its own
+    /// two minutes, and a little more.
+    static let ownerCheckTimeout: TimeInterval = 140
     /// The engine's settings in effect, from `rdmcd --host-options` (decision 0042): the
     /// switches and powers as "Y" or "N", the IP whitelist, the access mode and the held
     /// security keys. Empty until first read.
@@ -230,7 +234,6 @@ final class ServerController {
     private var sessionsPath: String {
         NSHomeDirectory() + "/Library/Application Support/rdmc-sessions.json"
     }
-    private var mainConfigPath: String { configDir + "/RemoteDisplayMC.toml" }
     private var guiDomain: String { "gui/\(getuid())" }
 
     /// A fresh install's configuration. An existing file is left alone: the engine puts the
@@ -387,10 +390,6 @@ final class ServerController {
         lanIP = NetworkInfo.primaryLAN()
         tailscaleIP = NetworkInfo.tailscale()
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        let storage = readPasswordStorage()
-        passwordSet = !(storage ?? "").isEmpty
-        passwordNeedsUpgrade = passwordSet
-            && UserDefaults.standard.string(forKey: Self.strongPasswordKey) != Self.digest(storage ?? "")
         readHostOptionsIfDue()
         sessions = serviceRunning ? readSessions() : []
         // Like the forwarding file: a file left behind by a stopped engine names no one.
@@ -543,23 +542,7 @@ final class ServerController {
         return "[\(String(cString: text))]\(port)"
     }
 
-    /// `password = '...'` in RemoteDisplayMC.toml (the engine stores it hashed and encrypted);
     /// nil without the file or the line.
-    private func readPasswordStorage() -> String? {
-        guard let s = try? String(contentsOfFile: mainConfigPath, encoding: .utf8) else { return nil }
-        for line in s.split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("password = ") {
-                return t.dropFirst("password = ".count).trimmingCharacters(in: CharacterSet(charactersIn: "'\" "))
-            }
-        }
-        return nil
-    }
-
-    private static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
     // MARK: - Host settings (decision 0042)
 
     /// Every 30 s, and as soon as the engine's configuration file changes: the engine
@@ -595,6 +578,8 @@ final class ServerController {
             }
         }
         if options != hostOptions { hostOptions = options }
+        passwordSet = hostOptions["rd-password-set"] == "Y"
+        passwordNeedsUpgrade = passwordSet && hostOptions["rd-password-strong"] != "Y"
     }
 
     /// A switch is on ("Y" in the engine's report).
@@ -653,7 +638,9 @@ final class ServerController {
         hostOptions[key] = display
         let path = enginePath
         settingsQueue.async {
-            let r = Self.runProcess(path, ["--set-host-option", key, value], timeout: 15, mergeStderr: true)
+            // A change that weakens this Mac waits for the owner check the engine shows.
+            let r = Self.runProcess(path, ["--set-host-option", key, value],
+                                    timeout: Self.ownerCheckTimeout, mergeStderr: true)
             DispatchQueue.main.async {
                 if r.output.contains("Done!") {
                     self.lastError = nil
@@ -1092,8 +1079,11 @@ final class ServerController {
         let input = (forgot ? [] : current.map { [$0] } ?? []) + [password]
         DispatchQueue.global().async {
             // Over stdin, not argv: an argument is visible to every user in `ps`.
-            let r = Self.runProcess(path, args, timeout: forgot ? 140 : 15, mergeStderr: true,
-                                    stdin: input.map { $0 + "\n" }.joined())
+            // Without the current password (none yet, or forgotten), the engine asks macOS to
+            // confirm the owner first (decision 0044).
+            let r = Self.runProcess(path, args,
+                                    timeout: forgot || current == nil ? Self.ownerCheckTimeout : 15,
+                                    mergeStderr: true, stdin: input.map { $0 + "\n" }.joined())
             let ok = r.output.contains("Done!")
             let msg: String
             if ok {
@@ -1111,10 +1101,8 @@ final class ServerController {
                 }
             }
             DispatchQueue.main.async {
-                if ok, password.count >= Self.passwordMinimum, let storage = self.readPasswordStorage() {
-                    UserDefaults.standard.set(Self.digest(storage), forKey: Self.strongPasswordKey)
-                }
                 self.refresh()
+                self.readHostOptionsIfDue(force: true)
                 completion(ok, msg)
             }
         }

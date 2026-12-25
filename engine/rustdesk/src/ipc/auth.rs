@@ -598,7 +598,7 @@ pub(crate) fn main_ipc_checks_peer_executable() -> bool {
     cfg!(all(target_os = "macos", not(feature = "flutter"))) || crate::platform::is_installed()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
     let peer_uid = stream.peer_uid();
     let server_uid = unsafe { libc::geteuid() };
@@ -616,6 +616,129 @@ pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
         stream.peer_pid()
     );
     false
+}
+
+// remotedisplay: on macOS every peer of the main socket, root included, must run this
+// process's own code, checked through its audit token: the same team and signing identifier as
+// this binary's signature, or for an ad hoc build the same cdhash (decision 0044). An audit
+// token names one process for its life, so a peer that exits or exec's another program after
+// connecting no longer passes, which a pid lookup couldn't tell.
+#[cfg(target_os = "macos")]
+pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
+    authorize_macos_ipc_peer(stream, "")
+}
+
+/// remotedisplay: the check of every socket the engine listens on in this user's IPC folder
+/// ("", "_cm", "_whiteboard", "_url"): this user or root, running this process's own code.
+#[cfg(target_os = "macos")]
+pub(crate) fn authorize_macos_ipc_peer<T>(stream: &ConnectionTmpl<T>, postfix: &str) -> bool
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    let peer_uid = stream.peer_uid();
+    let server_uid = unsafe { libc::geteuid() };
+    let result = if is_allowed_unix_main_peer_uid(peer_uid, server_uid) {
+        stream.ensure_peer_runs_own_code(postfix)
+    } else {
+        Err(anyhow::anyhow!("peer is another user").into())
+    };
+    match result {
+        Ok(()) => true,
+        Err(err) => {
+            hbb_common::throttled_log!(
+                UNAUTHORIZED_IPC_LOG_INTERVAL,
+                warn,
+                "Rejected IPC connection on '{postfix}': {err}, peer_uid={peer_uid:?}, server_uid={server_uid}, peer_pid={:?}",
+                stream.peer_pid()
+            );
+            false
+        }
+    }
+}
+
+/// remotedisplay: the same check from the connecting side, of whoever listens on the socket:
+/// an IPC folder that only this user can enter, and a listener that is this user (or root)
+/// running this process's own code. Nothing is sent to anyone else, a password included.
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_macos_ipc_listener<T>(stream: &ConnectionTmpl<T>, path: &str, postfix: &str) -> ResultType<()>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    ensure_private_ipc_folder(path)?;
+    let peer_uid = stream.peer_uid();
+    let own_uid = unsafe { libc::geteuid() };
+    if !is_allowed_unix_main_peer_uid(peer_uid, own_uid) {
+        bail!("the listener on ipc channel '{postfix}' is another user ({peer_uid:?})");
+    }
+    stream.ensure_peer_runs_own_code(postfix)
+}
+
+/// remotedisplay: the folder holding `path` is this user's, not a link, and nobody else can
+/// write to it.
+#[cfg(target_os = "macos")]
+pub(crate) fn ensure_private_ipc_folder(path: &str) -> ResultType<()> {
+    let Some(parent) = Path::new(path).parent() else {
+        bail!("no folder in ipc path {path}");
+    };
+    let meta = fs::symlink_metadata(parent)
+        .map_err(|err| anyhow::anyhow!("ipc folder {}: {err}", parent.display()))?;
+    let own_uid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != own_uid || meta.mode() & 0o022 != 0 {
+        bail!(
+            "unsafe ipc folder {}: owner {}, mode {:o}",
+            parent.display(),
+            meta.uid(),
+            meta.mode() & 0o7777
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn peer_audit_token_from_fd(fd: RawFd) -> Option<[u8; 32]> {
+    let mut token = [0u8; 32];
+    let mut len = token.len() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            token.as_mut_ptr() as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (rc == 0 && len as usize == token.len()).then_some(token)
+}
+
+/// remotedisplay: the peer on `fd` runs this process's own code (decision 0044). A binary with
+/// no signature at all (an unsigned Intel build) can only compare executables by pid, as before.
+#[cfg(target_os = "macos")]
+fn ensure_fd_peer_runs_own_code(fd: RawFd, postfix: &str) -> ResultType<()> {
+    use crate::platform::macos_identity::{own_code, peer_runs_own_code, OwnCode};
+    match own_code() {
+        Ok(code @ (OwnCode::Team(requirement) | OwnCode::AdHoc(requirement))) => {
+            let token = peer_audit_token_from_fd(fd)
+                .ok_or_else(|| anyhow::anyhow!("no audit token for the peer"))?;
+            // The log says which kind of check failed, not the requirement: a team build's
+            // names the team.
+            let kind = if matches!(code, OwnCode::Team(_)) {
+                "this team's signature and identifier"
+            } else {
+                "this build's cdhash"
+            };
+            peer_runs_own_code(&token, requirement)
+                .map_err(|err| anyhow::anyhow!("not {kind}: {err}").into())
+        }
+        Ok(OwnCode::Unsigned) => {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(3600),
+                warn,
+                "This engine has no code signature: IPC peers are checked by executable path only"
+            );
+            ensure_peer_executable_matches_current_by_pid_opt(peer_pid_from_fd(fd), postfix)
+        }
+        Err(err) => bail!("this engine's own signature can't be read: {err}"),
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -772,6 +895,11 @@ where
 
     pub(super) fn peer_pid(&self) -> Option<u32> {
         peer_pid_from_fd(self.inner.get_ref().as_raw_fd())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn ensure_peer_runs_own_code(&self, postfix: &str) -> ResultType<()> {
+        ensure_fd_peer_runs_own_code(self.inner.get_ref().as_raw_fd(), postfix)
     }
 }
 
@@ -959,6 +1087,62 @@ mod tests {
         other.wait().ok();
         assert!(refused);
         assert!(super::ensure_peer_executable_matches_current_by_pid_opt(None, "").is_err());
+    }
+
+    // remotedisplay: a peer must run this binary's own code (here the test binary, signed by
+    // the linker, so its cdhash); another program, signed by Apple, is refused (decision 0044).
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn rdmc_ipc_peers_must_run_this_binarys_code() {
+        use crate::platform::macos_identity::{own_code, OwnCode};
+        use std::os::unix::{
+            io::AsRawFd,
+            net::{UnixListener, UnixStream},
+        };
+        assert!(
+            matches!(own_code(), Ok(OwnCode::AdHoc(r)) if r.starts_with("cdhash H\"")),
+            "{:?}",
+            own_code()
+        );
+        let (mine, _other_end) = UnixStream::pair().unwrap();
+        super::ensure_fd_peer_runs_own_code(mine.as_raw_fd(), "").unwrap();
+
+        let dir = std::env::temp_dir().join(format!("rdmc-auth-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut nc = std::process::Command::new("/usr/bin/nc")
+            .arg("-U")
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let refused = super::ensure_fd_peer_runs_own_code(theirs.as_raw_fd(), "");
+        // From nc's side, the listener (this test) runs the test's own code: the client check.
+        nc.kill().ok();
+        nc.wait().ok();
+        drop(listener);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(refused.is_err());
+        assert!(super::peer_audit_token_from_fd(-1).is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn rdmc_the_ipc_folder_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rdmc-folder-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ipc").to_string_lossy().into_owned();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::ensure_private_ipc_folder(&path).is_ok());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(super::ensure_private_ipc_folder(&path).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+        // /tmp is everyone's.
+        assert!(super::ensure_private_ipc_folder("/tmp/ipc").is_err());
     }
 
     #[test]

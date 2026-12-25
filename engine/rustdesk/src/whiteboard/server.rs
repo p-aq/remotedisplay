@@ -57,7 +57,14 @@ pub(super) async fn start_ipc(mut rx_exit: UnboundedReceiver<()>) {
                     Some(result) => match result {
                         Ok(stream) => {
                             log::debug!("Got new connection");
-                            tokio::spawn(handle_new_stream(Connection::new(stream)));
+                            let stream = Connection::new(stream);
+                            // remotedisplay: only this user's engine, running this process's
+                            // own code (decision 0044).
+                            #[cfg(target_os = "macos")]
+                            if !crate::ipc::authorize_macos_ipc_peer(&stream, "_whiteboard") {
+                                continue;
+                            }
+                            tokio::spawn(handle_new_stream(stream));
                         }
                         Err(err) => {
                             log::error!("Couldn't get whiteboard client: {:?}", err);
