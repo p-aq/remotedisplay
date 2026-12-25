@@ -1411,7 +1411,13 @@ async fn direct_server(server: ServerPtr) {
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 stream.set_nodelay(true).ok();
-                log::info!("direct access from {}", addr);
+                // remotedisplay: a peer sets this rate before any login (decision 0042).
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(60),
+                    info,
+                    "direct access from {}",
+                    addr
+                );
                 let local_addr = stream
                     .local_addr()
                     .unwrap_or(Config::get_any_listen_addr(true));

@@ -555,30 +555,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             // remotedisplay: sets the permanent password WITHOUT the is_installed/root gate.
             // The serverless LAN-only server runs at the user level (not as an installed
             // RustDesk.app), so --password doesn't work; this talks to the running
-            // --server over IPC (same user) and applies/persists the password.
-            // The password comes on stdin (one line) when no argument is given: an
-            // argument would show up in `ps` for every user on the Mac.
+            // --server over IPC (same user) and applies/persists the password. It asks for the
+            // current password, or macOS's owner check with --forgot (decision 0042).
             if !is_cli_setting_change_disabled()
                 && !config::Config::is_disable_change_permanent_password()
-                && (args.len() == 1 || args.len() == 2)
             {
-                let password = if args.len() == 2 {
-                    Some(args[1].to_owned())
-                } else {
-                    let mut line = String::new();
-                    std::io::stdin()
-                        .read_line(&mut line)
-                        .ok()
-                        .map(|_| line.trim_end_matches(['\r', '\n']).to_owned())
-                        .filter(|p| !p.is_empty())
-                };
-                match password {
-                    Some(password) => match crate::ipc::set_permanent_password(password) {
-                        Ok(_) => println!("Done!"),
-                        Err(err) => println!("set-lan-password failed: {err}"),
-                    },
-                    None => println!("set-lan-password failed: no password on stdin"),
-                }
+                crate::host_policy::cli_set_lan_password(&args);
             }
             return None;
         } else if args[0] == "--set-device-forward" {
@@ -589,12 +571,23 @@ pub fn core_main() -> Option<CoreMainAction> {
                 use crate::server::device_forward;
                 match args.get(1).and_then(|a| device_forward::option_value(a)) {
                     Some(value) if args.len() == 2 => {
+                        crate::host_policy::apply();
                         crate::ipc::set_option(device_forward::OPTION, value);
                         println!("Done!");
                     }
                     _ => println!("set-device-forward failed: use on or off"),
                 }
             }
+            return None;
+        } else if args[0] == "--set-host-option" {
+            // remotedisplay: one of the server app's settings, and only those (decision 0042).
+            if !is_cli_setting_change_disabled() {
+                crate::host_policy::cli_set_host_option(&args);
+            }
+            return None;
+        } else if args[0] == "--host-options" {
+            // remotedisplay: the settings in effect, for the server app's window (decision 0042).
+            crate::host_policy::cli_host_options();
             return None;
         } else if args[0] == "--set-unlock-pin" {
             if config::Config::is_disable_unlock_pin() {

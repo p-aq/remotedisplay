@@ -225,11 +225,13 @@ pub async fn create_tcp_connection(
     meta: ConnectionMeta,
 ) -> ResultType<()> {
     let mut stream = stream;
+    // remotedisplay: the whitelist sees the source as it came (decision 0042).
+    let source = crate::host_key::source_for_whitelist(addr);
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
     // remotedisplay: an address the whitelist leaves out gets nothing of a direct handshake
     // (decision 0041).
-    if meta.direct && !crate::host_key::whitelisted(addr.ip()) {
+    if meta.direct && !crate::host_key::whitelisted(source) {
         bail!("{} is not in the IP whitelist", addr.ip());
     }
     let id = server.write().unwrap().get_new_id();
@@ -254,18 +256,6 @@ pub async fn create_tcp_connection(
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        use std::process::Command;
-        if let Ok(task) = Command::new("/usr/bin/caffeinate")
-            .arg("-u")
-            .arg("-t 5")
-            .spawn()
-        {
-            super::CHILD_PROCESS.lock().unwrap().push(task);
-        }
-        log::info!("wake up macos");
-    }
     Connection::start(
         addr,
         stream,
@@ -695,6 +685,10 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     });
 
     if is_server {
+        // remotedisplay: serverless, password-only and the powers' defaults, however the
+        // server was started (decision 0042).
+        #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+        crate::host_policy::enforce_at_start();
         crate::common::set_server_running(true);
         std::thread::spawn(move || {
             if let Err(err) = crate::ipc::start("") {
