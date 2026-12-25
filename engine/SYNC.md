@@ -90,12 +90,13 @@ NOT committed, as upstream: generate it with `flutter_rust_bridge_codegen` 1.80.
 
 ## What is ours (delta summary)
 
-`bash engine/diff.sh --stat` as of 2026-12-24: **80 files (+13,222/−247) on top of upstream
+`bash engine/diff.sh --stat` as of 2026-12-24: **82 files (+13,329/−265) on top of upstream
 1.5.5** (`c8fcee5`), plus 2 files of `libs/hbb_common` (+93/−13) on top of hbb_common@4aa4ed2
-and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 84 files. Deleting `.gitmodules`
-(and the hbb_common gitlink, which `diff.sh` doesn't show) is the vendoring itself. Before
-the 1.5.5 sync the same diff against 1.5.1~11 was 85 files; the table below covers every
-one of them, and decision 0043 accounts for each line that differs between the two.
+and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 86 files. Deleting `.gitmodules`, one
+of the 82 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
+itself. Before the 1.5.5 sync the same diff against 1.5.1~11 was 85 files; the one more is
+`src/ipc/auth.rs`. The table below covers every file, and decision 0043 accounts for each
+line that differs between the two.
 
 | Area | What |
 |---|---|

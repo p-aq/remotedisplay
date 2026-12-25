@@ -130,8 +130,8 @@
   The two header copies under `client/` match the generated header.
 - **`client/pubspec.yaml`** follows 1.5.5's `desktop_multi_window` (27d0a46; the change is
   Linux-only), or `flutter pub get` can't resolve the engine package.
-- **`SYNC.md` and `HOOKS.md` describe the whole delta**: 84 files on 1.5.5 (80 upstream, 2 in
-  hbb_common, 2 in cpal), each in `SYNC.md`'s table. `HOOKS.md` gains the client hooks it
+- **`SYNC.md` and `HOOKS.md` describe the whole delta**: 86 files on 1.5.5 (82 upstream,
+  `.gitmodules` among them, 2 in hbb_common, 2 in cpal), each in `SYNC.md`'s table. `HOOKS.md` gains the client hooks it
   didn't list (6–11), the engine app's own UI changes, and E21–E24: the IPC check, the
   serverless defaults (`127.0.0.1` as the only rendezvous server, a blank `RS_PUB_KEY`, an
   empty `ORG`, nothing sent to a server), `--check-perms` and `--test-inject`, and video
@@ -140,12 +140,12 @@
 
 ## Consequences
 
-- The fork's delta before and after: 85 files (+13,355/−279) on 1.5.1~11, 84 (+13,350/−277)
-  on 1.5.5. Every line that differs is accounted for: `.gitmodules` (gone from the diff now
-  that it is deleted by the vendoring), cpal's lockfile line, two blank lines in
-  `peer_card.dart`, the indentation in `remote_page.dart`, the one whitelist parser, the
-  `direct: false` upstream's default now covers, and `ip_whitelist_entries` made
-  `pub(crate)`. Replaying only the ten resolutions on a clean apply gives the same tree but
+- The fork's delta: 85 files (+13,355/−279) on 1.5.1~11; re-applied on 1.5.5, 85 files
+  (+13,350/−280); at the head, with this change's own fixes, 86 (+13,457/−295), the new one
+  being `src/ipc/auth.rs`. Every line that differs between the first two is accounted for:
+  cpal's lockfile line, two blank lines in `peer_card.dart`, the indentation in
+  `remote_page.dart`, the one whitelist parser, the `direct: false` upstream's default now
+  covers, and `ip_whitelist_entries` made `pub(crate)`. Replaying only the ten resolutions on a clean apply gives the same tree but
   `host_key.rs`, which is the parser change.
 - The engine is on upstream's current release, so the next sync starts from a commit that
   names itself, and the scripts no longer depend on the clone's tags.
