@@ -90,6 +90,13 @@
   upstream's UI does, for the options it reads (`direct-access-port` only). Refused, it keeps
   the options it read from the settings file at its start, the same file the host uses, and
   the host logs the refusals at most once every 5 seconds.
+- **A refused command says so.** The rdmcd of another copy of the server app (one opened from
+  the DMG, or a test build elsewhere, while the copy that started the engine still runs) is
+  a different executable, so the engine refuses it. `--set-host-option` and
+  `--set-device-forward` would have printed "Done!" without changing anything, and
+  `--set-lan-password` failed with "rejected by daemon". All three now say the running engine
+  didn't answer, and to turn the service off and on in this app, which starts this copy's
+  engine. `--host-options` still reports the settings file then.
 - **Viewing the host's camera** works on a Mac host since 1.5.5 (`support_view_camera`).
   `enable-camera` is among the powers decision 0042 keeps off with no switch, so the login
   for it is refused; the controller doesn't offer it.
