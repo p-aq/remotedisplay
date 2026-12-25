@@ -319,7 +319,11 @@ impl RendezvousMediator {
                 sleep(1.).await;
             }
         }
-        crate::hbbs_http::sync::start();
+        // Serverless/LAN-only: no external API server to sync with (would only
+        // heartbeat a closed 127.0.0.1 port, or fall back to admin.rustdesk.com).
+        if !is_serverless_lan() {
+            crate::hbbs_http::sync::start();
+        }
         #[cfg(target_os = "windows")]
         if crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
@@ -335,8 +339,11 @@ impl RendezvousMediator {
         });
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
+        // remotedisplay: in serverless mode, LAN discovery is the ONLY way
+        // to find the host, so always listen (the headless server
+        // bundled inside Remote Display MC Server.app doesn't count as "installed").
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let start_lan_listening = crate::platform::is_installed();
+        let start_lan_listening = crate::platform::is_installed() || is_serverless_lan();
         if start_lan_listening {
             std::thread::spawn(move || {
                 allow_err!(super::lan::start_listening());
@@ -345,6 +352,14 @@ impl RendezvousMediator {
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
         loop {
+            // Serverless/LAN-only: the rendezvous server points at loopback, so the
+            // register/heartbeat loop would just retry forever (`register_pk ... key
+            // not confirmed`). The direct_server (spawned above) + LAN discovery
+            // handle everything, so idle this loop instead of spamming.
+            if is_serverless_lan() {
+                sleep(3.).await;
+                continue;
+            }
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
@@ -1398,6 +1413,12 @@ impl RendezvousMediator {
     }
 }
 
+// Serverless/LAN-only marker: this fork points the rendezvous server at loopback
+// instead of a real server. Detect that so we can skip all rendezvous traffic.
+pub fn is_serverless_lan() -> bool {
+    Config::is_serverless_lan()
+}
+
 fn get_direct_port() -> i32 {
     let mut port = Config::get_option("direct-access-port")
         .parse::<i32>()
@@ -1409,6 +1430,9 @@ fn get_direct_port() -> i32 {
 }
 
 async fn direct_server(server: ServerPtr) {
+    // remotedisplay: the host key exists before the first connection, so the server app can
+    // show its fingerprint from the start (decision 0041). Only this process makes it.
+    let _ = Config::get_key_pair();
     let mut listener = None;
     let mut port = 0;
     loop {
@@ -1428,12 +1452,16 @@ async fn direct_server(server: ServerPtr) {
                 }
                 Err(err) => {
                     // to-do: pass to ui
-                    log::error!(
+                    hbb_common::throttled_log!(
+                        std::time::Duration::from_secs(600),
+                        error,
                         "Failed to start direct server on port: {}, error: {}",
                         port,
                         err
                     );
-                    loop {
+                    // remotedisplay: the port may be held by another program, which no
+                    // longer shares it: try again every few seconds, not only on a new port.
+                    for _ in 0..5 {
                         if port != get_direct_port() {
                             break;
                         }
@@ -1450,7 +1478,13 @@ async fn direct_server(server: ServerPtr) {
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 stream.set_nodelay(true).ok();
-                log::info!("direct access from {}", addr);
+                // remotedisplay: a peer sets this rate before any login (decision 0042).
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(60),
+                    info,
+                    "direct access from {}",
+                    addr
+                );
                 let local_addr = stream
                     .local_addr()
                     .unwrap_or(Config::get_any_listen_addr(true));
@@ -1462,7 +1496,11 @@ async fn direct_server(server: ServerPtr) {
                             hbb_common::Stream::from(stream, local_addr),
                             addr,
                             false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                            // Direct connections don't have server-side user context.
+                            ConnectionMeta {
+                                direct: true,
+                                ..Default::default()
+                            },
                         )
                         .await
                     );

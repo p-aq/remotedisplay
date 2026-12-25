@@ -183,6 +183,10 @@ async fn post_telegram(url: String, body: String) -> ResultType<String> {
 
 // https://gist.github.com/dideler/85de4d64f66c1966788c1b2304b9caf1
 pub async fn send_2fa_code_to_telegram(text: &str, bot: TelegramBot) -> ResultType<()> {
+    // remotedisplay: nothing leaves for an outside server in serverless mode (decision 0042).
+    if Config::is_serverless_lan() {
+        bail!("Telegram is not used in serverless mode");
+    }
     let url = format!("https://api.telegram.org/bot{}/sendMessage", bot.token_str);
     let params = serde_json::json!({"chat_id": bot.chat_id, "text": text});
     post_telegram(url, params.to_string()).await?;
@@ -190,6 +194,10 @@ pub async fn send_2fa_code_to_telegram(text: &str, bot: TelegramBot) -> ResultTy
 }
 
 pub fn get_chatid_telegram(bot_token: &str) -> ResultType<Option<String>> {
+    // remotedisplay: as send_2fa_code_to_telegram (decision 0042).
+    if Config::is_serverless_lan() {
+        bail!("Telegram is not used in serverless mode");
+    }
     let url = format!("https://api.telegram.org/bot{}/getUpdates", bot_token);
     // because caller is in tokio runtime, so we must run the request in a new thread.
     let handle = std::thread::spawn(move || -> ResultType<String> {

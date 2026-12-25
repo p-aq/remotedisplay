@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/simple_display.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -740,6 +741,22 @@ abstract class BasePeerCard extends StatelessWidget {
     );
   }
 
+  // remotedisplay: control of virtual displays (SimpleDisplay) on the Mac via SSH
+  @protected
+  MenuEntryBase<String> _simpleDisplayAction(BuildContext context) {
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        'Displays (SimpleDisplay)',
+        style: style,
+      ),
+      proc: () {
+        showSimpleDisplayDialog(context, peer.id);
+      },
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
   @protected
   MenuEntryBase<String> _rdpAction(BuildContext context, String id) {
     return MenuEntryButton<String>(
@@ -1085,6 +1102,10 @@ class RecentPeerCard extends BasePeerCard {
     final List favs = (await bind.mainGetFav()).toList();
 
     final menuItems = await _buildConnectionMenuItems(context);
+    // remotedisplay: control of virtual displays (SimpleDisplay) on the Mac via SSH
+    if (!isWeb) {
+      menuItems.add(_simpleDisplayAction(context));
+    }
     menuItems.add(MenuEntryDivider());
     if (isWindows) {
       menuItems.add(_createShortCutAction(peer.id));
@@ -1170,6 +1191,10 @@ class DiscoveredPeerCard extends BasePeerCard {
     final List favs = (await bind.mainGetFav()).toList();
 
     final menuItems = await _buildConnectionMenuItems(context);
+    // remotedisplay: control of virtual displays (SimpleDisplay) on the Mac via SSH
+    if (!isWeb) {
+      menuItems.add(_simpleDisplayAction(context));
+    }
     menuItems.add(MenuEntryDivider());
     menuItems.add(_wolAction(peer.id));
     if (isWindows) {

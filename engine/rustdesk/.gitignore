@@ -61,3 +61,6 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+# remotedisplay (deploy helpers)
+config.local.json
+*.log

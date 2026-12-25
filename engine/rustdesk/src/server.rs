@@ -35,6 +35,10 @@ use video_service::VideoSource;
 use crate::ipc::Data;
 
 pub mod audio_service;
+// remotedisplay: camera and microphone forwarding on the host (device_forward.rs).
+pub mod device_forward;
+// remotedisplay: who is connected, by name, for the server app (session_names.rs).
+pub mod session_names;
 #[cfg(target_os = "windows")]
 pub mod terminal_helper;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -91,6 +95,9 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    // remotedisplay: from the direct listener: the encrypted, host-authenticated handshake of
+    // host_key, and a login bound to our key (decision 0041).
+    pub direct: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -219,8 +226,15 @@ pub async fn create_tcp_connection(
     meta: ConnectionMeta,
 ) -> ResultType<()> {
     let mut stream = stream;
+    // remotedisplay: the whitelist sees the source as it came (decision 0042).
+    let source = crate::host_key::source_for_whitelist(addr);
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
+    // remotedisplay: an address the whitelist leaves out gets nothing of a direct handshake
+    // (decision 0041).
+    if meta.direct && !crate::host_key::whitelisted(source) {
+        bail!("{} is not in the IP whitelist", addr.ip());
+    }
     let id = server.write().unwrap().get_new_id();
     // Admitted before the identity handshake, so a peer that stalls in it, or after it without
     // logging in, holds its place the whole time; an address over its share is turned away.
@@ -229,25 +243,20 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
+    let direct = meta.direct;
     tokio::select! {
-        handshake = identity_handshake(&mut stream, secure) => handshake?,
+        handshake = async {
+            if direct {
+                crate::host_key::host_handshake(&mut stream).await
+            } else {
+                identity_handshake(&mut stream, secure).await
+            }
+        } => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        use std::process::Command;
-        if let Ok(task) = Command::new("/usr/bin/caffeinate")
-            .arg("-u")
-            .arg("-t 5")
-            .spawn()
-        {
-            super::CHILD_PROCESS.lock().unwrap().push(task);
-        }
-        log::info!("wake up macos");
-    }
     Connection::start(
         addr,
         stream,
@@ -677,6 +686,10 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     });
 
     if is_server {
+        // remotedisplay: serverless, password-only and the powers' defaults, however the
+        // server was started (decision 0042).
+        #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+        crate::host_policy::enforce_at_start();
         #[cfg(windows)]
         if !crate::is_server() {
             if let Err(err) = start_gui_ipc().await {
@@ -773,8 +786,19 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                 crate::ipc::client_get_hwcodec_config_thread(0);
             }
             Err(err) => {
-                log::info!("server not started: {err:?}, no_server: {no_server}");
+                // remotedisplay: the client-only process (no_server) retries every second
+                // to sync config with a server that normally never appears; log it once.
+                static NO_SERVER_LOGGED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !no_server || !NO_SERVER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    log::info!("server not started: {err:?}, no_server: {no_server}");
+                }
                 if no_server {
+                    // remotedisplay: nobody else runs the hardware codec check for a
+                    // client-only process (once; the function is guarded).
+                    #[cfg(all(windows, feature = "hwcodec"))]
+                    scrap::hwcodec::start_check_process();
                     hbb_common::sleep(1.0).await;
                     std::thread::spawn(|| start_server(false, true));
                 } else {
@@ -868,6 +892,16 @@ async fn wait_initial_config_sync() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Sender<()>>) {
+    // remotedisplay: in serverless mode the engine only runs as a user LaunchAgent,
+    // without the root `--service` it would sync config with → 30 retries of
+    // "failed to connect to ipc_service" and 3s of waiting on startup, for nothing.
+    if hbb_common::config::Config::is_serverless_lan() {
+        if let Some(tx) = sync_done_tx {
+            let _ = tx.send(());
+        }
+        log::info!("serverless: config sync with ipc_service skipped");
+        return;
+    }
     let mut cfg0 = (Config::get(), Config2::get());
     let mut synced = false;
     let mut is_root_config_empty = false;

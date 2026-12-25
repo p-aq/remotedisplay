@@ -187,6 +187,18 @@ async fn login_deadline(authorized: bool, started: Instant) {
     time::sleep_until(started + LOGIN_GRACE).await
 }
 
+// remotedisplay: the host plays a controller's audio only during an accepted call.
+mod audio_gate;
+// remotedisplay: whether a Mac host can share its screen and be controlled, for the
+// login response (decision 0028).
+#[cfg(any(test, target_os = "macos"))]
+mod host_setup;
+
+lazy_static::lazy_static! {
+    // remotedisplay: last accepted video refresh per display (-1 = all), see refresh_video_display.
+    static ref REFRESH_LIMITER: Mutex<HashMap<i64, std::time::Instant>> = Default::default();
+}
+
 lazy_static::lazy_static! {
     // Connections between accept and authorization, oldest first; see admit_unauthorized.
     static ref UNAUTHORIZED_CONNS: Mutex<Vec<(i32, IpAddr, Arc<UnauthorizedShared>)>> = Default::default();
@@ -445,6 +457,9 @@ pub struct Connection<'a> {
     server_audit_file: String,
     controlled_context: Option<ControlledContext>,
     lr: LoginRequest,
+    // remotedisplay: our host key on a direct connection, which the login proof is bound to
+    // (decision 0041).
+    direct_host_key: Option<Vec<u8>>,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
@@ -457,6 +472,13 @@ pub struct Connection<'a> {
     from_switch: bool,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
+    // remotedisplay: see audio_gate.rs.
+    audio_gate: audio_gate::AudioGate,
+    // remotedisplay: camera and microphone forwarding (device_forward.rs).
+    device_forward: super::device_forward::Forwards,
+    // remotedisplay: the controller's name for the server app, removed when the connection
+    // drops, however it ends (session_names.rs).
+    session_name: super::session_names::SessionName,
     options_in_login: Option<OptionMessage>,
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
@@ -589,6 +611,7 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
+            direct,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -599,7 +622,8 @@ impl Connection<'_> {
         let salt = Config::get_effective_permanent_password_salt();
         let hash = Hash {
             salt,
-            challenge: Config::get_auto_password(6),
+            // remotedisplay: 32 random bytes, not 6 characters (decision 0041).
+            challenge: crate::host_key::new_challenge(),
             ..Default::default()
         };
         let (tx_from_cm_holder, mut rx_from_cm) = mpsc::unbounded_channel::<ipc::Data>();
@@ -678,6 +702,7 @@ impl Connection<'_> {
             server_audit_file: "".to_owned(),
             controlled_context,
             lr: Default::default(),
+            direct_host_key: direct.then(|| Config::get_key_pair().1),
             login_scope: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
@@ -689,6 +714,9 @@ impl Connection<'_> {
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
+            audio_gate: Default::default(),
+            device_forward: super::device_forward::Forwards::new(id),
+            session_name: super::session_names::SessionName::new(id, addr),
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -1184,9 +1212,20 @@ impl Connection<'_> {
                             }
                         }
                         Some(message::Union::PeerInfo(_pi)) => {
-                            conn.refresh_video_display(None);
+                            // remotedisplay (macOS): the display list changed. The video loop
+                            // restarts on its own when the topology changes; refreshing here
+                            // as well doubled every restart. Refresh only if the loop showing
+                            // this connection's display predates the current topology.
                             #[cfg(target_os = "macos")]
-                            conn.retina.set_displays(&_pi.displays);
+                            {
+                                if video_service::loop_predates_topology(conn.display_idx) {
+                                    log::info!("#{} refresh: display list announced, loop predates topology", id);
+                                    conn.refresh_video_display(None);
+                                }
+                                conn.retina.set_displays(&_pi.displays);
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            conn.refresh_video_display(None);
                         }
                         Some(message::Union::CursorPosition(pos)) => {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1269,6 +1308,10 @@ impl Connection<'_> {
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                     #[cfg(feature = "hwcodec")]
                     conn.update_supported_encoding();
+                    // remotedisplay: the owner's switch and the sinks, once a second.
+                    for msg in conn.device_forward.on_tick() {
+                        conn.send(msg).await;
+                    }
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
@@ -2002,6 +2045,8 @@ impl Connection<'_> {
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
+        // remotedisplay: the server app names this controller from now on (session_names.rs).
+        self.session_name.logged_in(&self.lr.my_name);
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
@@ -2020,6 +2065,11 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
+        // remotedisplay: the display wakes once a session has logged in, not at every TCP
+        // connection (decision 0042).
+        if auth_conn_type == AuthConnType::Remote {
+            crate::host_policy::wake_display();
+        }
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
@@ -2095,6 +2145,26 @@ impl Connection<'_> {
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
         }
+        // remotedisplay: the host's engine id travels with the login response, so the
+        // client can file this address under the same machine as the host's other
+        // addresses whatever hostname the host reports today (PeerInfoSerde::machine_id).
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        platform_additions.insert("machine_id".into(), json!(Config::get_id()));
+        // remotedisplay: and the host's Tailscale addresses, the same set its discovery
+        // reply advertises, so a client that logged in through one address learns the
+        // identity of the others even where discovery replies never reach it (see
+        // client.rs spread_identity). After authentication only, and only while LAN
+        // discovery is on, which already discloses these addresses on the network.
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        if hbb_common::config::option2bool(
+            "enable-lan-discovery",
+            &Config::get_option("enable-lan-discovery"),
+        ) {
+            let addrs = crate::lan::host_tailscale_addrs(Some(self.stream.local_addr().ip()));
+            if !addrs.is_empty() {
+                platform_additions.insert("addrs".into(), json!(addrs));
+            }
+        }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         {
@@ -2122,6 +2192,21 @@ impl Connection<'_> {
         if camera::is_camera_supported() {
             platform_additions.insert("support_view_camera".into(), json!(true));
         }
+        // remotedisplay: the devices this host can receive (device_forward.rs; none
+        // unless it's a Mac).
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        platform_additions.extend(self.device_forward.capabilities(&self.lr.my_name));
+        // remotedisplay: whether the controller can hear this Mac's sound, for its
+        // Devices menu (decision 0028).
+        #[cfg(all(target_os = "macos", feature = "screencapturekit"))]
+        platform_additions.insert(
+            "rd_host_sound".into(),
+            json!(super::audio_service::host_sound_status()),
+        );
+        // remotedisplay: and whether it can share its screen and be controlled, so the
+        // controller can say why no picture comes or its input goes nowhere.
+        #[cfg(target_os = "macos")]
+        platform_additions.extend(host_setup::status());
 
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if !platform_additions.is_empty() {
@@ -2663,14 +2748,16 @@ impl Connection<'_> {
     }
 
     fn verify_h1(&self, h1: &[u8]) -> bool {
-        let mut hasher2 = Sha256::new();
-        hasher2.update(h1);
-        hasher2.update(self.hash.challenge.as_bytes());
+        let proof = crate::host_key::login_proof(
+            h1,
+            self.hash.challenge.as_bytes(),
+            self.direct_host_key.as_deref(),
+        );
         // A normal `==` on slices may short-circuit on the first mismatch, which can leak how many leading
         // bytes matched via timing. In typical remote scenarios this is difficult to exploit due to network
         // jitter, changing challenges, and login attempt throttling, but a constant-time comparison here is
         // low-cost defensive programming.
-        constant_time_eq(&hasher2.finalize()[..], &self.lr.password[..])
+        constant_time_eq(&proof[..], &self.lr.password[..])
     }
 
     fn validate_password_plain(&self, password: &str) -> bool {
@@ -2847,6 +2934,13 @@ impl Connection<'_> {
             } else if access_mode == "view" {
                 return false;
             }
+        }
+        // remotedisplay: the host build honours access-mode = 'view' as well; 'full' would turn
+        // on every power the owner switched off, so it stays ignored there (decision 0042).
+        #[cfg(not(feature = "flutter"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if Config::get_option(keys::OPTION_ACCESS_MODE) == "view" {
+            return false;
         }
         config::option2bool(
             enable_prefix_option,
@@ -4074,10 +4168,9 @@ impl Connection<'_> {
                             self.toggle_privacy_mode(t).await;
                         }
                     }
-                    Some(misc::Union::ChatMessage(c)) => {
-                        self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
-                        self.chat_unanswered = true;
-                        self.update_auto_disconnect_timer();
+                    Some(misc::Union::ChatMessage(_c)) => {
+                        // remotedisplay: chat disabled in this fork
+                        log::info!("chat message ignored (disabled in remotedisplay)");
                     }
                     Some(misc::Union::Option(o)) => {
                         if self.authed_conn_type() == Some(AuthConnType::Remote) {
@@ -4091,6 +4184,7 @@ impl Connection<'_> {
                             if r {
                                 // Refresh all videos.
                                 // Compatibility with old versions and sciter(remote).
+                                log::info!("#{} refresh: RefreshVideo from the client", self.inner.id());
                                 self.refresh_video_display(None);
                             }
                             self.update_auto_disconnect_timer();
@@ -4098,6 +4192,7 @@ impl Connection<'_> {
                     }
                     Some(misc::Union::RefreshVideoDisplay(display)) => {
                         if self.should_handle_render_broadcast_message() {
+                            log::info!("#{} refresh: RefreshVideoDisplay({display}) from the client", self.inner.id());
                             self.refresh_video_display(Some(display as usize));
                             self.update_auto_disconnect_timer();
                         }
@@ -4139,7 +4234,14 @@ impl Connection<'_> {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if !self.disable_audio {
+                        // remotedisplay: only during an accepted call or microphone forward,
+                        // whatever disable_audio says; a microphone forward's audio goes to
+                        // Remote Display Microphone, not the speakers (device_forward.rs).
+                        let mic = self.device_forward.receiving_mic();
+                        let accepted = self.audio_gate.accepts(self.voice_calling || mic);
+                        if accepted && mic {
+                            self.device_forward.on_audio_format(format);
+                        } else if accepted {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
                             self.audio_sender = Some(start_audio_thread());
@@ -4240,7 +4342,12 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.disable_audio {
+                    // remotedisplay: as AudioFormat above.
+                    let mic = self.device_forward.receiving_mic();
+                    let accepted = self.audio_gate.accepts(self.voice_calling || mic);
+                    if accepted && mic {
+                        self.device_forward.on_audio_frame(frame);
+                    } else if accepted {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
@@ -4264,6 +4371,15 @@ impl Connection<'_> {
                 }
                 Some(message::Union::VoiceCallResponse(_response)) => {
                     // TODO: Maybe we can do a voice call from cm directly.
+                }
+                // remotedisplay: a controller's camera and microphone (device_forward.rs).
+                Some(
+                    union @ (message::Union::DeviceForwardRequest(_)
+                    | message::Union::CameraFrame(_)),
+                ) => {
+                    if let Some(msg) = self.device_forward.on_message(union) {
+                        self.send(msg).await;
+                    }
                 }
                 Some(message::Union::ScreenshotRequest(request)) => {
                     if let Some(tx) = self.inner.tx.clone() {
@@ -4600,6 +4716,9 @@ impl Connection<'_> {
             return;
         }
 
+        if !remove && i != FAILURE_IDX_ID_WHITELIST && crate::host_key::under_global_cap(&self.ip) {
+            crate::host_key::record_global_login_failure();
+        }
         let map_mutex = &LOGIN_FAILURES[i];
         if remove {
             if failure.0 != 0 {
@@ -4712,6 +4831,18 @@ impl Connection<'_> {
             return (((0, 0, 0), time), res);
         }
 
+        // remotedisplay: many addresses no longer mean many guesses (decision 0041).
+        if i != FAILURE_IDX_ID_WHITELIST
+            && crate::host_key::under_global_cap(&self.ip)
+            && crate::host_key::global_login_blocked()
+        {
+            log::warn!("login from {} refused: too many failed logins on this host", self.ip);
+            self.send_login_error(
+                "Too many failed logins on this Mac. Try again later, or connect through Tailscale.",
+            )
+            .await;
+            return (((0, 0, 0), time), false);
+        }
         // IPv6 addresses are cheap to make so we check prefix/netblock as well
         if let Some((p64, p56, p48)) = self.get_ipv6_prefixes() {
             if let Some(res) = self.check_failure_ipv6_prefix(i, time, &p64, 64, 60).await {
@@ -4762,6 +4893,23 @@ impl Connection<'_> {
     }
 
     fn refresh_video_display(&self, display: Option<usize>) {
+        // remotedisplay: a refresh restarts the capturer and the encoder of the display.
+        // Seen on a real Mac: refresh requests arriving every ~0.2 s after each first
+        // frame kept the video restarting 35 times a minute for half an hour, and a
+        // hardware encoder never got to output a frame. Whatever asks, one refresh per
+        // display every 1.5 s is plenty for a lost keyframe; the rest is dropped.
+        {
+            let key = display.map(|d| d as i64).unwrap_or(-1);
+            let mut last = REFRESH_LIMITER.lock().unwrap();
+            let now = std::time::Instant::now();
+            if let Some(t) = last.get(&key) {
+                if now.duration_since(*t) < std::time::Duration::from_millis(1500) {
+                    log::debug!("#{} refresh of display {key} dropped: another one {} ms ago", self.inner.id(), now.duration_since(*t).as_millis());
+                    return;
+                }
+            }
+            last.insert(key, now);
+        }
         video_service::refresh();
         self.server.upgrade().map(|s| {
             s.read().unwrap().set_video_service_opt(
@@ -4780,8 +4928,16 @@ impl Connection<'_> {
                     return;
                 }
 
+                // remotedisplay/macOS: never apply the size cached in the client's peer
+                // config. It is keyed by display INDEX, so once the list changes it lands
+                // on a different display (a client once tried to set its iPad size on the
+                // Mac's built-in panel). Displays are not resized from remote on macOS.
+                #[cfg(target_os = "macos")]
+                let skip_switch_resize = true;
+                #[cfg(not(target_os = "macos"))]
+                let skip_switch_resize = false;
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if !self.view_camera && s.width != 0 && s.height != 0 {
+                if !skip_switch_resize && !self.view_camera && s.width != 0 && s.height != 0 {
                     self.change_resolution(
                         None,
                         &Resolution {
@@ -4965,8 +5121,9 @@ impl Connection<'_> {
                 self.send(make_msg("idd_not_support_under_win10_2004_tip".to_string()))
                     .await;
             } else {
-                if let Err(e) = virtual_display_manager::plug_in_monitor(t.display as _, Vec::new())
-                {
+                #[cfg(windows)]
+                let res = virtual_display_manager::plug_in_monitor(t.display as _, Vec::new());
+                if let Err(e) = res {
                     log::error!("Failed to plug in virtual display: {}", e);
                     self.send(make_msg(format!(
                         "Failed to plug in virtual display: {}",
@@ -5017,6 +5174,30 @@ impl Connection<'_> {
                     #[cfg(windows)]
                     if virtual_display_manager::amyuni_idd::is_my_display(&name) {
                         record_changed = false;
+                    }
+                    // remotedisplay/macOS: only a virtual display (SimpleDisplay or another
+                    // app's) is resized from remote — Fit to screen on it. A physical
+                    // panel is never touched. The size is a live adjustment: nothing is
+                    // recorded or restored when the client leaves, and if the display does
+                    // not offer the exact size the nearest fitting mode is used.
+                    #[cfg(target_os = "macos")]
+                    {
+                        if !crate::platform::display_is_virtual(&name) {
+                            log::info!(
+                                "ignoring resolution change of physical display '{}' to {}x{}",
+                                name, r.width, r.height
+                            );
+                            return;
+                        }
+                        record_changed = false;
+                        if let Err(e) = crate::platform::change_resolution_nearest(
+                            &name,
+                            r.width as _,
+                            r.height as _,
+                        ) {
+                            log::error!("Fit failed on '{}' for {}x{}: {:?}", &name, r.width, r.height, e);
+                        }
+                        return;
                     }
                     #[cfg(not(target_os = "macos"))]
                     let scale = 1.0;
@@ -5559,8 +5740,9 @@ impl Connection<'_> {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
-        if lock
-            && self.lock_after_session_end
+        // remotedisplay: or the host's own switch, as the last session ends (decision 0042).
+        if (lock && self.lock_after_session_end
+            || crate::host_policy::lock_after_last_session(self.inner.id()))
             && self.keyboard
             && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
         {
@@ -6666,7 +6848,14 @@ async fn start_ipc(
         stream = Some(s);
     }
     if stream.is_none() {
-        let args = vec!["--cm"];
+        #[allow(unused_mut)]
+        #[allow(unused_assignments)]
+        let mut args = vec!["--cm"];
+        #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+        {
+            // remotedisplay: no sciter UI, use the headless CM
+            args = vec!["--cm-no-ui"];
+        }
         let run_done;
         if crate::platform::is_root() {
             let mut res = Ok(None);
@@ -7343,8 +7532,12 @@ mod raii {
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 display_service::restore_resolutions();
+                // Windows (IDD): virtuals are destroyed when the last client leaves.
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
+                // remotedisplay/macOS: nothing to put back. Virtual displays are not this
+                // app's business on macOS (SimpleDisplay handles them); clients never change
+                // the Mac's displays.
                 #[cfg(target_os = "linux")]
                 if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                     wayland::try_close_portal_session();
@@ -7461,7 +7654,8 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 // A space around an entry ("10.0.0.1, 10.0.0.2") is ignored: `IpCidr` rejects " 10.0.0.2", so
 // that address was blocked. Entries that are empty after the trim are dropped, so a
 // whitespace-only value turns the list off, as in `check_id_whitelist` and the dialogs.
-fn ip_whitelist_entries(option: &str) -> Vec<String> {
+// remotedisplay: pub(crate) so that host_key reads the whitelist with this same parser.
+pub(crate) fn ip_whitelist_entries(option: &str) -> Vec<String> {
     option
         .split(',')
         .map(|x| x.trim().to_owned())

@@ -14,6 +14,11 @@ mod server;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
 mod client;
+// remotedisplay: encrypted, host-authenticated direct sessions (decision 0041)
+mod host_key;
+// remotedisplay: the host's policy and the owner's settings (decision 0042)
+#[cfg(not(target_os = "ios"))]
+mod host_policy;
 mod lan;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;
@@ -74,6 +79,7 @@ pub mod clipboard_file;
 
 pub mod privacy_mode;
 
+#[cfg(any(windows, target_os = "macos"))]
 #[cfg(windows)]
 pub mod virtual_display_manager;
 

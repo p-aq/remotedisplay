@@ -25,6 +25,59 @@ fn build_mac() {
     }
     b.flag("-std=c++17").file(file).compile("macos");
     println!("cargo:rerun-if-changed={}", file);
+    // remotedisplay: the controller's camera and microphone access, the host's camera sink
+    // and the host's virtual mic for camera and microphone forwarding (decisions 0004,
+    // 0005, 0021 and 0023).
+    for (camera, lib) in [
+        ("src/platform/macos_camera_capture.mm", "macos_camera_capture"),
+        ("src/platform/macos_mic_capture.mm", "macos_mic_capture"),
+        ("src/platform/macos_camera_sink.mm", "macos_camera_sink"),
+        ("src/platform/macos_mic_sink.mm", "macos_mic_sink"),
+        // remotedisplay: the owner check before a forgotten password is replaced (decision 0042).
+        ("src/platform/macos_owner_auth.mm", "macos_owner_auth"),
+    ] {
+        cc::Build::new().flag("-std=c++17").file(camera).compile(lib);
+        println!("cargo:rerun-if-changed={}", camera);
+    }
+    link_compiler_rt_osx();
+    for framework in [
+        "AVFoundation",
+        "CoreAudio",
+        "CoreGraphics",
+        "CoreMedia",
+        "CoreMediaIO",
+        "CoreText",
+        "CoreVideo",
+        "LocalAuthentication",
+        "VideoToolbox",
+    ] {
+        println!("cargo:rustc-link-lib=framework={}", framework);
+    }
+}
+
+// remotedisplay: an `@available` check for a macOS newer than MACOSX_DEPLOYMENT_TARGET calls
+// compiler-rt's __isPlatformVersionAtLeast. clang's driver links libclang_rt.osx.a for it;
+// rustc links with -nodefaultlibs, so ask the C compiler where it is (decision 0039).
+#[cfg(target_os = "macos")]
+fn link_compiler_rt_osx() {
+    let compiler = cc::Build::new().get_compiler();
+    let found = std::process::Command::new(compiler.path())
+        .arg("-print-file-name=libclang_rt.osx.a")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|path| std::path::PathBuf::from(path.trim()))
+        .filter(|path| path.is_absolute() && path.exists());
+    match found {
+        Some(path) => {
+            // An Xcode update moves it (clang/<version>/...): find it again then.
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-link-arg={}", path.display());
+        }
+        None => println!(
+            "cargo:warning=libclang_rt.osx.a not found: @available checks for a macOS newer than MACOSX_DEPLOYMENT_TARGET won't link"
+        ),
+    }
 }
 
 #[cfg(all(windows, feature = "inline"))]
@@ -102,6 +155,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         build_mac();
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        println!("cargo:rustc-link-lib=framework=ColorSync");
     }
     if target_os == "android" {
         build_android_ifaddrs();

@@ -1928,6 +1928,9 @@ pub fn get_fingerprint() -> String {
         .unwrap_or_default()
 }
 
+/// remotedisplay: drive the server-side virtual monitor from the menu-bar app.
+/// cmd is "Y" (on), "N" (off) or "?" (query); returns "Y"/"N" from the daemon.
+
 pub fn set_permanent_password(v: String) -> ResultType<()> {
     if Config::is_disable_change_permanent_password() {
         bail!("Changing permanent password is disabled");
@@ -2375,6 +2378,11 @@ pub async fn hwcodec_process() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let readback_timeout_ms = None;
     let s = scrap::hwcodec::check_available_hwcodec();
+    // remotedisplay: the client-only process (Windows) runs no IPC server, so the
+    // result would be lost; store it in the config directory as well, where
+    // HwCodecConfig::get() picks it up (same GPU signature).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    scrap::hwcodec::HwCodecConfig::set(s.clone());
     for _ in 0..5 {
         match crate::ipc::connect(IPC_TIMEOUT_MS, "").await {
             Ok(mut conn) => {
