@@ -84,6 +84,10 @@ if [ -n "$CONFLICTS" ]; then
     # so the build sees it while the conflicts are resolved.
     git diff --name-only | sort -u | comm -23 - <(echo "$CONFLICTS") \
         | while read -r f; do git checkout -q -- "$f"; done
+    # Files our diff deletes (.gitmodules) are gone from the index but still in the working
+    # tree, where `git add -A` would bring them back: delete them there too.
+    git diff --cached --name-only --diff-filter=D HEAD -- engine/rustdesk \
+        | while read -r f; do rm -f -- "$f"; done
     echo "   ⚠ CONFLICTS (upstream touched the same lines we did):"
     echo "$CONFLICTS" | sed 's/^/     /'
     echo "   Materialize the markers with: git checkout -m -- <file>"
