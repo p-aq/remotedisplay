@@ -32,7 +32,8 @@ pub fn install(store: SecretStore) -> bool {
     STORE.set(store).is_ok()
 }
 
-const HOST_PASSWORD: &str = "permanent-password";
+/// The host password's account in the store (the Keychain item's account on macOS).
+pub const HOST_PASSWORD_ACCOUNT: &str = "permanent-password";
 const SAVED_PASSWORDS: &str = "saved-passwords";
 
 fn host_store() -> Option<&'static SecretStore> {
@@ -70,7 +71,7 @@ fn load_host_password_with(
     file_value: &mut String,
     file_name: &str,
 ) -> bool {
-    match (store.get)(HOST_PASSWORD) {
+    match (store.get)(HOST_PASSWORD_ACCOUNT) {
         Ok(Some(bytes)) => {
             let kept = String::from_utf8(bytes).unwrap_or_default();
             let file_had = !file_value.is_empty();
@@ -89,7 +90,7 @@ fn load_host_password_with(
                 *known = Some(String::new());
                 return false;
             }
-            match (store.set)(HOST_PASSWORD, file_value.as_bytes()) {
+            match (store.set)(HOST_PASSWORD_ACCOUNT, file_value.as_bytes()) {
                 Ok(()) => {
                     log::info!("Moved the permanent password from {file_name} into the login Keychain");
                     *known = Some(file_value.clone());
@@ -125,14 +126,14 @@ fn store_host_password_with(store: &SecretStore, known: &mut Option<String>, val
     };
     if current != value {
         let result = if value.is_empty() {
-            (store.delete)(HOST_PASSWORD)
+            (store.delete)(HOST_PASSWORD_ACCOUNT)
         } else {
-            (store.set)(HOST_PASSWORD, value.as_bytes())
+            (store.set)(HOST_PASSWORD_ACCOUNT, value.as_bytes())
         };
         if let Err(err) = result {
             log::error!("Couldn't keep the permanent password in the login Keychain: {err}; it goes in the file");
             // So the next load doesn't prefer an older value there over the file's.
-            if let Err(err) = (store.delete)(HOST_PASSWORD) {
+            if let Err(err) = (store.delete)(HOST_PASSWORD_ACCOUNT) {
                 log::error!("Couldn't remove the old permanent password from the login Keychain: {err}");
             }
             *known = None;
@@ -265,19 +266,19 @@ mod tests {
         let mut file = "stored-hash".to_owned();
         assert!(load_host_password_with(&STORE, &mut known, &mut file, "f"));
         assert_eq!(file, "stored-hash");
-        assert_eq!(item(HOST_PASSWORD).as_deref(), Some(&b"stored-hash"[..]));
+        assert_eq!(item(HOST_PASSWORD_ACCOUNT).as_deref(), Some(&b"stored-hash"[..]));
         store_host_password_with(&STORE, &mut known, &mut file);
         assert!(file.is_empty(), "the file gets no password");
     }
 
     #[test]
     fn the_store_wins_over_a_password_written_into_the_file() {
-        set(HOST_PASSWORD, b"owners-hash").unwrap();
+        set(HOST_PASSWORD_ACCOUNT, b"owners-hash").unwrap();
         let mut known = None;
         let mut file = "someone-elses-hash".to_owned();
         assert!(load_host_password_with(&STORE, &mut known, &mut file, "f"));
         assert_eq!(file, "owners-hash");
-        assert_eq!(item(HOST_PASSWORD).as_deref(), Some(&b"owners-hash"[..]));
+        assert_eq!(item(HOST_PASSWORD_ACCOUNT).as_deref(), Some(&b"owners-hash"[..]));
     }
 
     #[test]
@@ -288,10 +289,10 @@ mod tests {
         let mut value = "new-hash".to_owned();
         store_host_password_with(&STORE, &mut known, &mut value);
         assert!(value.is_empty());
-        assert_eq!(item(HOST_PASSWORD).as_deref(), Some(&b"new-hash"[..]));
+        assert_eq!(item(HOST_PASSWORD_ACCOUNT).as_deref(), Some(&b"new-hash"[..]));
         let mut value = String::new();
         store_host_password_with(&STORE, &mut known, &mut value);
-        assert_eq!(item(HOST_PASSWORD), None);
+        assert_eq!(item(HOST_PASSWORD_ACCOUNT), None);
     }
 
     #[test]

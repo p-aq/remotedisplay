@@ -115,11 +115,14 @@ another user. Other platforms, and root's sockets, keep `/tmp`. The test harness
 ### The host's password hash and the controller's saved passwords are in the login Keychain (macOS)
 
 - `hbb_common` gets a small hook, `config::secret_store`: a process may install a store
-  (get, set, delete) for the host's password and for saved passwords. `rdmcd` installs a
-  login-Keychain store first thing (`macos_identity::install_secret_store`), service
-  *Remote Display MC Server*, account `permanent-password`; the controller installs one for
-  saved passwords, service *Remote Display MC*, account `saved-passwords` (one item holding
-  every saved password, so the Keychain asks at most once).
+  (get, set, delete) for the host's password and for saved passwords. `rdmcd --server`
+  installs a login-Keychain store first thing (`macos_identity::install_secret_store`),
+  service *Remote Display MC Server*, account `permanent-password`; the controller installs
+  one for saved passwords, service *Remote Display MC*, account `saved-passwords` (one item
+  holding every saved password, so the Keychain asks at most once). rdmcd's other commands
+  never read the item, since the server app runs them every 30 s: they ask the running
+  engine, or with the service off check only that the item exists (`keychain_has`, a query
+  for its attributes, which macOS answers without asking).
 - `Config::load` takes the hash from the Keychain. A hash in the file while the Keychain has
   none is moved there and removed from the file (the first start after the upgrade); a hash in
   the file while the Keychain has one is ignored and removed, with a warning. `Config::store`
@@ -133,7 +136,9 @@ another user. Other platforms, and root's sockets, keep `/tmp`. The test harness
   created them: another program reading one makes macOS ask the owner. Team-signed builds
   read their items across updates without asking (the access list holds the designated
   requirement); an ad hoc build is new code to the Keychain, and macOS asks once after each
-  build.
+  build. The engine waits for that answer when it starts, so its IPC doesn't answer until
+  then; *Deny* leaves the host without a password (it falls back to the file, empty since
+  the move) until the owner sets one again, which replaces the item.
 - Windows, Android, iOS and Linux keep today's storage until that platform's own work.
 
 ### The controller drops library validation's exception when team-signed
@@ -178,6 +183,14 @@ in System Settings.
   can't talk to any of the engine's sockets unless it is the engine's own code. Nor can another
   user pre-create the IPC folder.
 - What stays possible for a program running as the owner, and how silently:
+  - **It can start `rdmcd` itself with settings of its own**: Screen Recording and
+    Accessibility follow rdmcd's code signature, not its settings, so `rdmcd --server` with a
+    home folder of the program's choosing (and a keychain of its own there, or none: the file
+    is then used) runs with the program's password and the owner's grants. Only one engine
+    runs per user (the IPC folder is per user, and a second `--server` exits when the first's
+    socket answers), so this needs the owner's engine stopped: the service off, or the engine
+    killed. Nothing in rdmcd can tell that start from the owner's own; revoking the two grants
+    is the only stop, and the server app says so while the service is off.
   - **The Keychain item can be deleted or replaced silently**, and a deleted item lets a
     password written into the file be taken at the next start. So the password can still be
     set behind the owner's back while the engine is stopped, and the owner's own password then
@@ -195,7 +208,8 @@ in System Settings.
   - **Screen Recording and Accessibility stay granted while the service is off**: the window
     now says so and opens both lists.
 - Ad hoc builds make macOS ask for the Keychain once after each build, on the host and on the
-  controller.
+  controller; the host waits for the answer at its start (above). A dialog stays up even if
+  the process that asked has gone, until someone answers it.
 - A Mac upgraded from 1.0.16-paq.1 moves its hash and saved passwords into the Keychain at the
   first start, and its engine's IPC moves to the new folder; an old engine still running at
   the upgrade can't be reached by the new commands until it restarts.
@@ -207,4 +221,52 @@ in System Settings.
 
 ## Tests
 
-To be filled from the runs below.
+- Engine: `cargo test --lib --features hwcodec,screencapturekit` 381 passed and 18 ignored,
+  among them the peer check (this test's own peer admitted, `/usr/bin/nc`'s refused), the
+  private folder (0700 admitted; 0777 and `/tmp` refused), the guard on a real IPC pair (no
+  secret read, no password, salt, id, PIN or temporary-password write, no whole configuration,
+  no power through an options write, a wrong current password refused, the rest passed on),
+  and `weakens`. `libs/hbb_common`: the secret store's 6 tests (migration, a file value
+  ignored while the store has one, a failing store, saved passwords). `cargo test --test
+  device_forward_messages` 3 passed.
+- Controller: `flutter analyze` 20 infos, no warnings or errors; `flutter test` 92 passed.
+- Both apps built with `release/release-mac.sh` (ad hoc, no notarization): the controller
+  needs macOS 12.0, `rdmcd` 14.0, and `check-build-paths.sh` passes.
+- Loopback on one Mac, the built server's `rdmcd --server` and `--cm-no-ui` on a scratch home
+  with a login keychain of its own (discovery off, whitelist `127.0.0.1`); the Mac's own
+  keychain had none of these items before or after:
+  - The sockets were in the per-user temporary folder, mode 0700. Python and `nc`
+    (Apple-signed) connecting to `ipc`, `ipc_cm` and the controller's `ipc_url` were closed at
+    once, and the refusal logged.
+  - A hash written into the file the old way moved to the keychain at the first start, and the
+    file's field was emptied. With the service off, `--host-options` still said a password is
+    set, without a prompt.
+  - The bundle's `rdmcd`: `--host-options`, `--set-host-option` (turning a power off),
+    `--set-device-forward on`/`off` and `--host-key-fingerprint` worked; `--set-lan-password`
+    with a wrong current password was refused, and with the right one changed the item (the
+    file's field stayed empty; *strong* reported).
+  - A debug build of the same source (another cdhash): `--set-host-option`,
+    `--set-device-forward` and `--set-lan-password` said the running engine didn't answer,
+    and the file didn't change.
+  - `--set-host-option enable-terminal Y` through the running engine: the engine showed macOS's
+    owner dialog; left unanswered, it was refused after 120 s, the dialog went away and
+    terminal stayed off. A second request while the first waited was refused at once.
+  - The built controller (`--connect 127.0.0.1`, its own scratch home and keychain): a saved
+    password in the file moved to the keychain and the file's field was emptied; the host
+    refused the controller's engine on its main socket and took the session's connection.
+  - The controller re-signed with a Developer ID and `Release-team.entitlements`: every
+    framework and the engine's library carried the same team; it launched, started the session
+    and reached the host. No crash report.
+  - Temporary tests, never committed: the Keychain functions round trip on the scratch
+    keychain, and a saved password through `PeerConfig` store, load and remove.
+- Found while testing, and fixed: a refused listener had looked like an engine that is off, so
+  another build's command wrote the settings file and printed "Done!"; upstream's recent-list
+  loader removed a peer's file and left its saved password in the Keychain; every `rdmcd`
+  command read the Keychain item, which after an ad hoc build would have asked the owner on
+  each of the server app's polls; the refusal log printed the whole code requirement, a team
+  build's naming the team; upstream's status loop asking for the temporary password every
+  second filled the log with refusals.
+- Not run here, to check at the Macs: the `_whiteboard` socket (`--whiteboard` opens an overlay
+  window; the same check as the others), Touch ID accepted in the owner's dialog and from the
+  LaunchAgent's engine, a whole session with the team-signed controller (picture, input,
+  sound, camera and microphone), and an upgrade from 1.0.16-paq.1's own files.

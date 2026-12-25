@@ -259,10 +259,27 @@ pub fn cli_host_options() {
     let mut options = running_options();
     let set = match crate::ipc::get_config("permanent-password-set") {
         Ok(Some(set)) => set == "Y",
-        _ => Config::has_permanent_password(),
+        _ => password_saved(),
     };
     options.insert(PASSWORD_SET.to_owned(), if set { "Y" } else { "N" }.to_owned());
     println!("{}", report(&options));
+}
+
+/// With the service off: a password in the Keychain, where `--server` keeps it, or one the
+/// file still holds from before (decision 0044). This process doesn't read the item.
+fn password_saved() -> bool {
+    if Config::has_permanent_password() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos_identity::keychain_has(
+            hbb_common::config::secret_store::HOST_PASSWORD_ACCOUNT,
+        )
+        .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// Only in `--host-options`'s report: whether a permanent password is set.
@@ -315,6 +332,8 @@ pub(crate) fn refused_by_running_engine() -> Option<&'static str> {
 const REFUSED: &str = "the running engine didn't answer: it answers only its own rdmcd, so \
     another copy of Remote Display MC Server may have started it. Turn the service off and on \
     in this app";
+
+const SERVICE_OFF: &str = "the service is off; the running engine stores the password";
 
 const NOT_CONFIRMED: &str = "macOS didn't confirm this Mac's owner";
 
@@ -394,7 +413,10 @@ pub(crate) async fn guard_ipc(data: &crate::ipc::Data, stream: &mut crate::ipc::
     };
     match data {
         Data::Config((name, None)) if SECRET_READS.contains(&name.as_str()) => {
-            refuse(name);
+            // No warning: only this engine's own code gets this far, and upstream's status
+            // loop (`ui_interface::check_connect_status_`) asks for the temporary password
+            // every second. The answer is empty all the same.
+            log::debug!("host policy: no {name} over IPC (decision 0044)");
             hbb_common::allow_err!(stream.send(&Data::Config((name.clone(), None))).await);
             true
         }
@@ -577,10 +599,18 @@ pub fn cli_set_lan_password(args: &[String]) {
             return;
         }
     };
-    let has_password = matches!(
-        crate::ipc::get_config("permanent-password-set"),
-        Ok(Some(set)) if set == "Y"
-    );
+    // The running engine knows; this process doesn't read the Keychain (decision 0044).
+    let has_password = match crate::ipc::get_config("permanent-password-set") {
+        Ok(set) => set.as_deref() == Some("Y"),
+        Err(err) if crate::ipc::is_listener_refused(&err) => {
+            println!("set-lan-password failed: {REFUSED}");
+            return;
+        }
+        Err(_) => {
+            println!("set-lan-password failed: {SERVICE_OFF}");
+            return;
+        }
+    };
     let mut lines = std::io::stdin().lines();
     let mut next_line = || {
         lines
@@ -622,9 +652,7 @@ pub fn cli_set_lan_password(args: &[String]) {
         Asked::Answer(Ok(())) => println!("Done!"),
         Asked::Answer(Err(err)) => println!("set-lan-password failed: {err}"),
         Asked::Refused => println!("set-lan-password failed: {REFUSED}"),
-        Asked::Off => {
-            println!("set-lan-password failed: the service is off; the running engine stores the password")
-        }
+        Asked::Off => println!("set-lan-password failed: {SERVICE_OFF}"),
     }
 }
 

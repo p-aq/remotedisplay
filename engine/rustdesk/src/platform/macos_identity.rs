@@ -26,6 +26,12 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
     fn MacKeychainFree(p: *mut c_uchar);
+    fn MacKeychainHas(
+        service: *const c_char,
+        account: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> c_int;
     fn MacKeychainSet(
         service: *const c_char,
         account: *const c_char,
@@ -141,6 +147,24 @@ pub fn keychain_get(account: &str) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Whether the item is there, without reading it, so without asking the owner.
+pub fn keychain_has(account: &str) -> Result<bool, String> {
+    let account = CString::new(account).map_err(|e| e.to_string())?;
+    let mut err = vec![0u8; 512];
+    match unsafe {
+        MacKeychainHas(
+            service().as_ptr(),
+            account.as_ptr(),
+            err.as_mut_ptr() as *mut c_char,
+            err.len(),
+        )
+    } {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(message(&err)),
+    }
+}
+
 pub fn keychain_set(account: &str, value: &[u8]) -> Result<(), String> {
     let label = CString::new(label(account)).map_err(|e| e.to_string())?;
     let account = CString::new(account).map_err(|e| e.to_string())?;
@@ -181,12 +205,17 @@ pub fn keychain_delete(account: &str) -> Result<(), String> {
     }
 }
 
-/// Before anything reads the configuration: the host engine keeps its permanent password in
-/// the login Keychain, the controller the passwords it remembers. No switch turns this off: a
-/// host engine started to read the password from the file instead would let a program that
-/// writes one there in without changing the owner's (decision 0044).
+/// Before anything reads the configuration: the host engine (`rdmcd --server`) keeps its
+/// permanent password in the login Keychain, the controller the passwords it remembers
+/// (decision 0044). rdmcd's other commands never read the item: the server app runs them every
+/// few seconds, and after an ad hoc build each one would make macOS ask the owner again; they
+/// ask the running engine, or only whether the item exists (`keychain_has`).
 pub fn install_secret_store() {
     let host = cfg!(not(feature = "flutter"));
+    let serving = std::env::args().nth(1).as_deref() == Some("--server");
+    if host && !serving {
+        return;
+    }
     if !hbb_common::config::secret_store::install(SecretStore {
         host_password: host,
         saved_passwords: !host,

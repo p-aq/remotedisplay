@@ -167,6 +167,25 @@ extern "C" int MacKeychainGet(const char *service, const char *account, unsigned
 
 extern "C" void MacKeychainFree(unsigned char *p) { free(p); }
 
+// Whether the item exists, without reading its value: a query for attributes alone never asks
+// the owner, whoever created the item. 1 present, 0 absent, -1 on an error.
+extern "C" int MacKeychainHas(const char *service, const char *account, char *err, size_t err_len) {
+    @autoreleasepool {
+        NSMutableDictionary *q = item_query(service, account);
+        q[(NSString *)kSecReturnAttributes] = @YES;
+        q[(NSString *)kSecMatchLimit] = (NSString *)kSecMatchLimitOne;
+        CFTypeRef result = NULL;
+        OSStatus status = SecItemCopyMatching((CFDictionaryRef)q, &result);
+        if (result != NULL) CFRelease(result);
+        if (status == errSecItemNotFound) return 0;
+        if (status != errSecSuccess) {
+            copy_message(err, err_len, status_text(status));
+            return -1;
+        }
+        return 1;
+    }
+}
+
 // Creates the item or replaces its value. 0 on success, -1 on an error (message in `err`).
 // A new item's access list is this program alone (the Keychain's default for its creator).
 extern "C" int MacKeychainSet(const char *service, const char *account, const unsigned char *value,
