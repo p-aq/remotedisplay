@@ -19,6 +19,8 @@ use sodiumoxide::base64;
 use sodiumoxide::crypto::sign;
 
 mod permanent_password;
+// remotedisplay: secrets outside the configuration files (decision 0044).
+pub mod secret_store;
 
 pub use permanent_password::{
     compute_permanent_password_h1, decode_permanent_password_h1_from_storage,
@@ -140,8 +142,48 @@ fn ipc_parent_dir_for_uid(uid: u32, postfix: &str) -> String {
     if is_service_ipc_postfix(postfix) {
         format!("/tmp/{app_name}-service")
     } else {
+        // remotedisplay: this user's own sockets go in their per-user temporary folder, which
+        // only they can enter, instead of a name in /tmp that another account could take first
+        // (decision 0044). Another user's (a root caller's) keep upstream's path: that folder
+        // can only be looked up by the user it belongs to.
+        #[cfg(target_os = "macos")]
+        if uid == unsafe { libc::geteuid() as u32 } {
+            if let Some(dir) = darwin_user_temp_dir() {
+                return format!("{dir}{app_name}");
+            }
+        }
         format!("/tmp/{app_name}-{uid}")
     }
+}
+
+/// remotedisplay: `confstr(_CS_DARWIN_USER_TEMP_DIR)`, this user's private temporary folder
+/// (`/var/folders/…/T/`, mode 0700), with its trailing slash; None if macOS doesn't give one.
+#[cfg(target_os = "macos")]
+pub fn darwin_user_temp_dir() -> Option<String> {
+    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let mut buf = vec![0u8; 1024];
+        let n = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+            )
+        };
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        buf.truncate(n - 1);
+        let mut dir = String::from_utf8(buf).ok()?;
+        if !dir.starts_with('/') {
+            return None;
+        }
+        if !dir.ends_with('/') {
+            dir.push('/');
+        }
+        Some(dir)
+    })
+    .clone()
 }
 
 macro_rules! serde_field_string {
@@ -781,6 +823,11 @@ impl Config {
     fn load() -> Config {
         let mut config = Config::load_::<Config>("");
         let mut store = false;
+        // remotedisplay: the host's password comes from the login Keychain (decision 0044).
+        store |= secret_store::load_host_password(
+            &mut config.password,
+            &Self::file_("").display().to_string(),
+        );
         if let Err(err) = Self::validate_or_decrypt_permanent_password_storage(&mut config) {
             log::error!("Failed to validate or decrypt permanent password storage: {err}");
         }
@@ -901,6 +948,14 @@ impl Config {
                 encrypt_str_or_original(&config.id, PASSWORD_ENC_VERSION, ENCRYPT_MAX_LEN);
         }
         config.id = "".to_owned();
+        // remotedisplay: the host keeps its password in the login Keychain, and a process that
+        // shares this file without owning that password (the controller, on a Mac that is
+        // both) writes back only what the file holds (decision 0044).
+        if secret_store::owns_host_password() {
+            secret_store::store_host_password(&mut config.password);
+        } else if secret_store::keeps_saved_passwords() {
+            config.password = Config::load_::<Config>("").password;
+        }
         Config::store_(&config, "");
     }
 
@@ -1846,6 +1901,15 @@ impl PeerConfig {
                     decrypt_vec_or_original(&config.password, PASSWORD_ENC_VERSION);
                 config.password = password;
                 store = store || store2;
+                // remotedisplay: remembered passwords live in the login Keychain; one still
+                // in the file moves there (decision 0044).
+                if secret_store::keeps_saved_passwords() {
+                    if config.password.is_empty() {
+                        config.password = secret_store::saved_password(id);
+                    } else {
+                        store = true;
+                    }
+                }
                 for opt in ["rdp_password", "os-username", "os-password"] {
                     if let Some(v) = config.options.get_mut(opt) {
                         let (encrypted, _, store2) =
@@ -1880,6 +1944,12 @@ impl PeerConfig {
 
     fn store_(&self, id: &str) {
         let mut config = self.clone();
+        // remotedisplay: into the login Keychain, not the file, unless it refuses (0044).
+        if secret_store::keeps_saved_passwords()
+            && secret_store::save_password(id, &config.password)
+        {
+            config.password.clear();
+        }
         config.password =
             encrypt_vec_or_original(&config.password, PASSWORD_ENC_VERSION, ENCRYPT_MAX_LEN);
         for opt in ["rdp_password", "os-username", "os-password"] {
@@ -1929,6 +1999,9 @@ impl PeerConfig {
     pub fn remove(id: &str) {
         let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
         fs::remove_file(Self::path(id)).ok();
+        if secret_store::keeps_saved_passwords() {
+            secret_store::save_password(id, &[]);
+        }
     }
 
     fn path(id: &str) -> PathBuf {
@@ -2091,6 +2164,10 @@ impl PeerConfig {
                 // and must not be dropped (decision 0041).
                 if c.info.platform.is_empty() && c.host_key.is_empty() {
                     fs::remove_file(p).ok();
+                    // remotedisplay: its saved password goes with it (decision 0044).
+                    if secret_store::keeps_saved_passwords() && !c.password.is_empty() {
+                        secret_store::save_password(id, &[]);
+                    }
                 }
                 (id.clone(), t.clone(), c)
             })

@@ -92,7 +92,7 @@ The table above is built as it stands. Where it left a choice open:
 - **What the engine's name `RemoteDisplayMC` moves:** its settings
   (`~/Library/Preferences/RemoteDisplayMC/RemoteDisplayMC.toml` and `RemoteDisplayMC2.toml`,
   `%APPDATA%\RemoteDisplayMC` on Windows), its log (`~/Library/Logs/RemoteDisplayMC`) and its
-  IPC sockets (`/tmp/RemoteDisplayMC-<uid>`). The server app's own log moves to
+  IPC sockets (`/tmp/RemoteDisplayMC-<uid>`; in the per-user temporary folder since decision 0044). The server app's own log moves to
   `~/Library/Logs/RemoteDisplayMCServer`, and the template configurations in `tools/` are
   `RemoteDisplayMC2.toml`.
 - **The controller's files:** `RemoteDisplayMC.app` on macOS, as the original's is

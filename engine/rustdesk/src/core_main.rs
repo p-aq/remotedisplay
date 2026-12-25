@@ -43,6 +43,9 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 /// If it returns [`Some`], the action determines whether to start the UI or report failure.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn core_main() -> Option<CoreMainAction> {
+    // remotedisplay: before anything reads the configuration (decision 0044).
+    #[cfg(target_os = "macos")]
+    crate::platform::macos_identity::install_secret_store();
     // Before global_init: with drm its is_x11() can read Config (allow-drm-capture), and Config
     // loads from a path named after the custom client's app name. global_init's first two steps
     // run first, for the custom client: its signature check uses libsodium, and the probe child
@@ -588,8 +591,17 @@ pub fn core_main() -> Option<CoreMainAction> {
                             return None;
                         }
                         crate::host_policy::apply();
-                        crate::ipc::set_option(device_forward::OPTION, value);
-                        println!("Done!");
+                        // remotedisplay: "Done!" only once the engine applied it (decision 0044).
+                        let mut options = crate::ipc::get_options();
+                        if value.is_empty() {
+                            options.remove(device_forward::OPTION);
+                        } else {
+                            options.insert(device_forward::OPTION.to_owned(), value.to_owned());
+                        }
+                        match crate::ipc::set_options(options) {
+                            Ok(()) => println!("Done!"),
+                            Err(err) => println!("set-device-forward failed: {err}"),
+                        }
                     }
                     _ => println!("set-device-forward failed: use on or off"),
                 }

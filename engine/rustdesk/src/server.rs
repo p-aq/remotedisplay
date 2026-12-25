@@ -825,6 +825,11 @@ pub async fn start_ipc_url_server() {
         Ok(mut incoming) => {
             while let Some(Ok(conn)) = incoming.next().await {
                 let mut conn = crate::ipc::Connection::new(conn);
+                // remotedisplay: a link handed over by another copy of this app, not by any
+                // program (decision 0044).
+                if !crate::ipc::admit_macos_ipc_peer(&mut conn, "_url").await {
+                    continue;
+                }
                 match conn.next_timeout(1000).await {
                     Ok(Some(data)) => match data {
                         #[cfg(feature = "flutter")]

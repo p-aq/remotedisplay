@@ -18,7 +18,10 @@ badge if setup is incomplete, and a camera or mic badge plus a *Camera from …*
 
 **Main window** (`MainWindowView`, grouped `Form` styled like Settings, 560×700) —
 all the configuration and status:
-- Status + service switch.
+- Status + service switch. With the service off and Screen Recording or Accessibility granted,
+  a note says that turning the service off doesn't take them back (another program running as
+  the owner could start the engine again), with buttons that open both lists in System
+  Settings (decision 0044).
 - **Setup** (what's done and what's missing, with a button on each pending item): Service running,
   Screen Recording, Accessibility, Permanent password. "N to do / All set" counter. Camera and
   Microphone rows follow, optional and not counted. Camera shows where Remote Display Camera
@@ -90,9 +93,11 @@ again at the next login, and the app starts it when reopened.
    travel on the engine's stdin, never as arguments (arguments are visible in `ps`). *Change…*
    asks for the current password first, and `--set-lan-password` checks it. *Forgot it?* sends
    only the new one with `--forgot`, and macOS asks for Touch ID or the login password before
-   the command changes it. This guards the app and the command, not the engine: a program
-   running as the owner can still set a password over the engine's IPC or edit its
-   configuration (decision 0042). A password shorter than 12 characters set before keeps
+   the command changes it. The running engine checks this itself, whichever program asks: its
+   IPC takes a new password only with the current one or after the owner's check, and keeps
+   the password's hash in the login keychain (*Remote Display MC Server*), out of the
+   configuration; a program running as the owner can still delete or replace that keychain
+   item (decision 0044). A password shorter than 12 characters set before keeps
    working; the window says to change it.
 5. First client connection: macOS 26 shows *"rdmcd is requesting to bypass the
    system private window picker and directly access your screen and audio"* → **Allow**. This is
@@ -109,9 +114,12 @@ here: it's a capability probe that the engine rewrites to `'Y'`.) Verified on a 
 
 Settings and the engine (decision 0042): the app changes settings only through
 `rdmcd --set-host-option KEY VALUE`, which accepts the window's settings and refuses any other
-key, and reads what is in effect with `rdmcd --host-options` (JSON, defaults included, read
-from the running engine without writing the file) every 30 s and whenever the options file
-changes. It writes the configuration template only when the file is missing or empty, so keys
+key, and asks for Touch ID or the login password before a change that weakens the host
+(turning on a power that is off by default, changing a whitelist the owner set, leaving *View
+only*, stopping the lock after a session); the running engine makes that check itself, and its
+IPC takes no other settings change (decision 0044). It reads what is in effect with
+`rdmcd --host-options` (JSON, defaults included, read from the running engine without writing
+the file) every 30 s and whenever the options file changes. It writes the configuration template only when the file is missing or empty, so keys
 the owner set by hand stay. Edit the file with the service off: the running engine keeps its
 own copy and writes it back at its next settings change. At each start the engine puts back,
 and then holds, the keys that keep it serverless and password-only (no rendezvous, relay or API

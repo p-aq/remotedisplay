@@ -5,8 +5,14 @@
 //! `rdmcd --host-options`. Powers this fork's controller never offers are off unless the
 //! owner turns them on. The keys that keep the host serverless and password-only are put
 //! back at every start of `--server` when the file says otherwise, and held for the life of
-//! that process, whatever the file or an IPC client says. None of this stops code that runs
-//! as the same user, which can edit the configuration and reach the engine's IPC (package D).
+//! that process, whatever the file or an IPC client says.
+//!
+//! The running engine also decides what its IPC socket hands out and accepts (decision 0044):
+//! only this binary's own code can connect (src/ipc/auth.rs), and even then no stored secret
+//! leaves it, and nothing that weakens the host is applied without the Mac's owner: the current
+//! password, or macOS's own owner check (Touch ID or the login password), which the engine runs
+//! itself. While the service is off, this command applies a setting to the file with the same
+//! owner check.
 
 use base::config::keys;
 use hbb_common::{
@@ -153,45 +159,134 @@ fn report(options: &HashMap<String, String>) -> String {
     {
         out.insert(key.to_owned(), get(key));
     }
+    // Whether a password is set, and whether the engine's own check set it (12 characters or
+    // more): what the server app shows, instead of reading the stored hash (decision 0044).
+    for key in [PASSWORD_SET, STRONG_PASSWORD] {
+        out.insert(key.to_owned(), if get(key) == "Y" { "Y" } else { "N" }.to_owned());
+    }
     serde_json::to_string(&out).unwrap_or_default()
 }
 
-/// `rdmcd --set-host-option <key> <value>`: one of the server app's settings, on the running
-/// `--server` over IPC, or in the file while the service is off.
+/// `rdmcd --set-host-option <key> <value>`: one of the server app's settings, applied by the
+/// running `--server` (which asks for the owner when the change weakens the host), or in the
+/// file while the service is off, after the same check here.
 pub fn cli_set_host_option(args: &[String]) {
     let [_, key, value] = args else {
         println!("set-host-option failed: use --set-host-option <key> <value>");
         return;
     };
-    let Some(value) = host_option_value(key, value) else {
+    if host_option_value(key, value).is_none() {
         println!("set-host-option failed: {key} = {value:?} is not a setting this app changes");
         return;
-    };
-    apply();
-    let mut options = match ask_running() {
-        Running::Options(options) => options,
-        Running::Off => Config::get_options(),
-        Running::Refused => {
-            println!("set-host-option failed: {REFUSED}");
-            return;
-        }
-    };
-    if value.is_empty() {
-        options.remove(key.as_str());
-    } else {
-        options.insert(key.to_owned(), value);
     }
-    match crate::ipc::set_options(options) {
-        Ok(()) => println!("Done!"),
-        Err(err) => println!("set-host-option failed: {err}"),
+    apply();
+    let payload = serde_json::to_string(&[key, value]).unwrap_or_default();
+    match ask_running_to(IPC_SET_HOST_OPTION, payload) {
+        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Err(err)) => println!("set-host-option failed: {err}"),
+        Asked::Refused => println!("set-host-option failed: {REFUSED}"),
+        Asked::Off => match set_host_option_in_file(key, value) {
+            Ok(()) => println!("Done!"),
+            Err(err) => println!("set-host-option failed: {err}"),
+        },
+    }
+}
+
+/// While the service is off: the owner check here, then the file.
+fn set_host_option_in_file(key: &str, value: &str) -> Result<(), String> {
+    let mut options = Config::get_options();
+    let stored = change_host_option(&mut options, key, value)?;
+    if let Some(reason) = weakens(key, &stored) {
+        if !confirm_owner(&reason) {
+            return Err(NOT_CONFIRMED.to_owned());
+        }
+        // As in set_host_option_running: to the options as they are after the wait.
+        options = Config::get_options();
+        change_host_option(&mut options, key, value)?;
+    }
+    Config::set_options(options);
+    Ok(())
+}
+
+/// Puts the setting into `options` and returns the value stored ("" when the key is removed).
+fn change_host_option(
+    options: &mut HashMap<String, String>,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    let stored = host_option_value(key, value)
+        .ok_or_else(|| format!("{key} = {value:?} is not a setting this app changes"))?;
+    if stored.is_empty() {
+        options.remove(key);
+    } else {
+        options.insert(key.to_owned(), stored.clone());
+    }
+    Ok(stored)
+}
+
+/// What the owner is asked to confirm when storing `stored` for `key` weakens the host, in the
+/// words macOS shows after "rdmcd is trying to"; None when it doesn't: turning a power on that
+/// is off by default, letting more addresses in, giving back full control after view only, or
+/// no longer locking the Mac after a session. Turning things off never asks.
+fn weakens(key: &str, stored: &str) -> Option<String> {
+    let current = Config::get_options();
+    let raw = |k: &str| current.get(k).cloned().unwrap_or_default();
+    let on = |k: &str| option2bool(k, &Config::get_option(k));
+    match key {
+        k if OFF_BY_DEFAULT.contains(&k) => (stored == "Y" && !on(k)).then(|| {
+            let what = match k {
+                keys::OPTION_ENABLE_TERMINAL => "terminal sessions",
+                keys::OPTION_ENABLE_FILE_TRANSFER => "file transfer",
+                keys::OPTION_ENABLE_TUNNEL => "TCP tunnels",
+                keys::OPTION_ENABLE_REMOTE_RESTART => "remote restart",
+                _ => k,
+            };
+            format!("turn on {what} for Remote Display MC Server")
+        }),
+        keys::OPTION_WHITELIST => {
+            let old = raw(keys::OPTION_WHITELIST);
+            (!old.trim().is_empty() && old != stored)
+                .then(|| "let more addresses reach Remote Display MC Server".to_owned())
+        }
+        keys::OPTION_ACCESS_MODE => (raw(keys::OPTION_ACCESS_MODE) == "view" && stored != "view")
+            .then(|| "give remote sessions full control of this Mac again".to_owned()),
+        LOCK_AFTER_LAST_SESSION => (stored == "N" && on(LOCK_AFTER_LAST_SESSION))
+            .then(|| "stop locking this Mac when a remote session ends".to_owned()),
+        _ => None,
     }
 }
 
 /// `rdmcd --host-options`: the settings in effect, as JSON.
 pub fn cli_host_options() {
     apply();
-    println!("{}", report(&running_options()));
+    let mut options = running_options();
+    let set = match crate::ipc::get_config("permanent-password-set") {
+        Ok(Some(set)) => set == "Y",
+        _ => password_saved(),
+    };
+    options.insert(PASSWORD_SET.to_owned(), if set { "Y" } else { "N" }.to_owned());
+    println!("{}", report(&options));
 }
+
+/// With the service off: a password in the Keychain, where `--server` keeps it, or one the
+/// file still holds from before (decision 0044). This process doesn't read the item.
+fn password_saved() -> bool {
+    if Config::has_permanent_password() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos_identity::keychain_has(
+            hbb_common::config::secret_store::HOST_PASSWORD_ACCOUNT,
+        )
+        .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Only in `--host-options`'s report: whether a permanent password is set.
+const PASSWORD_SET: &str = "rd-password-set";
 
 /// The running `--server`'s options, or this user's file while the service is off or doesn't
 /// answer. Unlike `ipc::get_options` it stores nothing: the app reads it every 30 s, and a store
@@ -213,11 +308,37 @@ enum Running {
     Refused,
 }
 
+/// Whether an engine (`--server`) of this user runs, whatever its socket says. A program can
+/// take the socket away from a running engine, which goes on with its settings in memory; a
+/// command that took that for "off" would write the file the engine doesn't read and report it
+/// done (decision 0044). Any `--server` of this binary's name counts, the owner's or not.
+pub(crate) fn engine_process_running() -> bool {
+    let own_name = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|name| name.to_owned()));
+    let Some(own_name) = own_name else {
+        return true;
+    };
+    let uid = unsafe { hbb_common::libc::getuid() };
+    let me = std::process::id() as usize;
+    let mut sys = hbb_common::sysinfo::System::new();
+    sys.refresh_processes();
+    sys.processes().iter().any(|(pid, process)| {
+        usize::from(*pid) != me
+            && process.user_id().is_some_and(|owner| **owner == uid)
+            && process.exe().file_name() == Some(own_name.as_os_str())
+            && process.cmd().iter().skip(1).any(|arg| arg == "--server")
+    })
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn ask_running() -> Running {
     use crate::ipc::{connect, Data};
-    let Ok(mut conn) = connect(1000, "").await else {
-        return Running::Off;
+    let mut conn = match connect(1000, "").await {
+        Ok(conn) => conn,
+        Err(err) if crate::ipc::is_listener_refused(&err) => return Running::Refused,
+        Err(_) if engine_process_running() => return Running::Refused,
+        Err(_) => return Running::Off,
     };
     if conn.send(&Data::Options(None)).await.is_ok() {
         if let Ok(Some(Data::Options(Some(options)))) = conn.next_timeout(1000).await {
@@ -228,8 +349,9 @@ async fn ask_running() -> Running {
 }
 
 /// Why a setting can't reach a `--server` that refuses it. The host's main IPC socket answers
-/// only its own executable (decision 0043), so this is most likely the rdmcd of another copy of
-/// the server app; the change would otherwise look done and not be.
+/// only its own code, and this rdmcd talks only to its own (decisions 0043, 0044), so this is
+/// most likely the rdmcd of another copy or build of the server app; the change would otherwise
+/// look done and not be.
 pub(crate) fn refused_by_running_engine() -> Option<&'static str> {
     matches!(ask_running(), Running::Refused).then_some(REFUSED)
 }
@@ -238,16 +360,314 @@ const REFUSED: &str = "the running engine didn't answer: it answers only its own
     another copy of Remote Display MC Server may have started it. Turn the service off and on \
     in this app";
 
+const SERVICE_OFF: &str = "the service is off; the running engine stores the password";
+
+const NOT_CONFIRMED: &str = "macOS didn't confirm this Mac's owner";
+
+/// The host policy's own messages on the main socket: a password change carrying the current
+/// password (or none, for macOS's owner check), and one server app setting (decision 0044).
+pub(crate) const IPC_SET_PASSWORD: &str = "rdmc-set-permanent-password";
+pub(crate) const IPC_SET_HOST_OPTION: &str = "rdmc-set-host-option";
+/// "Y" once a password was set through the engine's own check, which needs PASSWORD_MIN_CHARS:
+/// the server app suggests a longer password while it isn't.
+const STRONG_PASSWORD: &str = "rd-password-strong";
+
+/// What the main socket never hands out: the stored password hash (it works like the password)
+/// and the other passwords.
+const SECRET_READS: [&str; 3] = [
+    "permanent-password-storage-and-salt",
+    "temporary-password",
+    "unlock-pin",
+];
+/// What it never takes in a plain write: the password and what a login checks it with.
+const GUARDED_WRITES: [&str; 5] = [
+    "permanent-password",
+    "salt",
+    "id",
+    "unlock-pin",
+    "temporary-password",
+];
+
+enum Asked {
+    /// The running `--server`'s answer.
+    Answer(Result<(), String>),
+    /// No `--server` listens.
+    Off,
+    /// One listens but closed the connection, or didn't answer in time.
+    Refused,
+}
+
+/// Sends one of the policy's messages to the running `--server` and waits for its answer,
+/// which can take as long as the owner takes to answer macOS's check.
+#[tokio::main(flavor = "current_thread")]
+async fn ask_running_to(name: &str, payload: String) -> Asked {
+    use crate::ipc::{connect, Data};
+    let mut conn = match connect(1000, "").await {
+        Ok(conn) => conn,
+        Err(err) if crate::ipc::is_listener_refused(&err) => return Asked::Refused,
+        Err(_) if engine_process_running() => return Asked::Refused,
+        Err(_) => return Asked::Off,
+    };
+    if conn
+        .send(&Data::Config((name.to_owned(), Some(payload))))
+        .await
+        .is_err()
+    {
+        return Asked::Refused;
+    }
+    let wait = (OWNER_CHECK_TIMEOUT_SECS as u64 + 10) * 1000;
+    match conn.next_timeout(wait).await {
+        Ok(Some(Data::Config((answer, Some(value))))) if answer == name => {
+            Asked::Answer(match value.strip_prefix("N:") {
+                None if value == "Y" => Ok(()),
+                Some(why) => Err(why.to_owned()),
+                None => Err(value),
+            })
+        }
+        _ => Asked::Refused,
+    }
+}
+
+/// In the running `--server`, before its main socket's handler: true when this took care of
+/// `data` (answered, applied or refused it), false to let the handler go on.
+pub(crate) async fn guard_ipc(data: &crate::ipc::Data, stream: &mut crate::ipc::Connection) -> bool {
+    use crate::ipc::Data;
+    let refuse = |what: &str| {
+        hbb_common::throttled_log!(
+            Duration::from_secs(5),
+            warn,
+            "host policy: refused {what} over IPC (decision 0044)"
+        );
+    };
+    match data {
+        Data::Config((name, None)) if SECRET_READS.contains(&name.as_str()) => {
+            // No warning: only this engine's own code gets this far, and upstream's status
+            // loop (`ui_interface::check_connect_status_`) asks for the temporary password
+            // every second. The answer is empty all the same.
+            log::debug!("host policy: no {name} over IPC (decision 0044)");
+            hbb_common::allow_err!(stream.send(&Data::Config((name.clone(), None))).await);
+            true
+        }
+        Data::Config((name, Some(payload))) if name == IPC_SET_PASSWORD => {
+            let result = change_password(payload).await;
+            reply(stream, name, result).await;
+            true
+        }
+        Data::Config((name, Some(payload))) if name == IPC_SET_HOST_OPTION => {
+            let result = set_host_option_running(payload).await;
+            reply(stream, name, result).await;
+            true
+        }
+        Data::Config((name, Some(_))) if GUARDED_WRITES.contains(&name.as_str()) => {
+            refuse(name);
+            if name == "permanent-password" {
+                hbb_common::allow_err!(
+                    stream
+                        .send(&Data::Config((name.clone(), Some("N".to_owned()))))
+                        .await
+                );
+            }
+            true
+        }
+        Data::SyncConfig(_) | Data::ConfirmedKey(_) | Data::Socks(Some(_)) => {
+            refuse("a configuration read or write");
+            hbb_common::allow_err!(
+                stream
+                    .send(&Data::SecurityConfigError(
+                        "Remote Display MC Server doesn't hand out or take its whole configuration"
+                            .to_owned()
+                    ))
+                    .await
+            );
+            true
+        }
+        Data::Options(Some(options)) => match guarded_option_change(options) {
+            None => false,
+            Some(key) => {
+                refuse(&format!("a change of {key}"));
+                hbb_common::allow_err!(
+                    stream
+                        .send(&Data::SecurityConfigError(format!(
+                            "{key} changes only through rdmcd --set-host-option"
+                        )))
+                        .await
+                );
+                true
+            }
+        },
+        _ => false,
+    }
+}
+
+async fn reply(stream: &mut crate::ipc::Connection, name: &str, result: Result<(), String>) {
+    let value = match result {
+        Ok(()) => "Y".to_owned(),
+        Err(err) => format!("N:{err}"),
+    };
+    hbb_common::allow_err!(
+        stream
+            .send(&crate::ipc::Data::Config((name.to_owned(), Some(value))))
+            .await
+    );
+}
+
+/// The first key a plain options write would change, other than the camera and microphone
+/// switch (`--set-device-forward`); None when it changes nothing else.
+fn guarded_option_change(new: &HashMap<String, String>) -> Option<String> {
+    let current = Config::get_options();
+    let value = |map: &HashMap<String, String>, key: &str| map.get(key).cloned().unwrap_or_default();
+    let mut keys: Vec<&String> = current.keys().chain(new.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|key| !base::config::keys::IPC_PRESERVED_KEYS.contains(&key.as_str()))
+        .filter(|key| key.as_str() != crate::server::device_forward::OPTION)
+        .find(|key| value(&current, key) != value(new, key))
+        .cloned()
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PasswordChange {
+    /// The current password; None asks macOS to confirm the owner instead (no password yet,
+    /// or a forgotten one).
+    current: Option<String>,
+    new: String,
+}
+
+/// Wrong current passwords in a row, in this run of the engine.
+fn wrong_current_passwords() -> &'static hbb_common::tokio::sync::Mutex<u32> {
+    static WRONG: std::sync::OnceLock<hbb_common::tokio::sync::Mutex<u32>> =
+        std::sync::OnceLock::new();
+    WRONG.get_or_init(|| hbb_common::tokio::sync::Mutex::new(0))
+}
+const WRONG_CURRENT_LIMIT: u32 = 5;
+
+/// In the running `--server`: a password change, once the owner is confirmed.
+async fn change_password(payload: &str) -> Result<(), String> {
+    let change: PasswordChange =
+        serde_json::from_str(payload).map_err(|_| "unreadable request".to_owned())?;
+    if let Some(problem) = new_password_problem(&change.new) {
+        return Err(problem);
+    }
+    match &change.current {
+        Some(current) => {
+            // One check at a time; a wrong one answers after a second, and after several in a
+            // row the owner must confirm as well, so a program can't guess on and on.
+            let mut wrong = wrong_current_passwords().lock().await;
+            if !current_password_matches(current) {
+                *wrong += 1;
+                log::warn!(
+                    "host policy: a password change with a wrong current password ({} in a row)",
+                    *wrong
+                );
+                hbb_common::tokio::time::sleep(Duration::from_secs(1)).await;
+                return Err("the current password is wrong".to_owned());
+            }
+            if *wrong >= WRONG_CURRENT_LIMIT {
+                confirm_owner_async(
+                    "change the Remote Display MC password after several wrong current passwords",
+                )
+                .await?;
+            }
+            *wrong = 0;
+        }
+        None => {
+            let reason = if Config::has_permanent_password() {
+                "replace the Remote Display MC password without the current one"
+            } else {
+                "set the password that lets other Macs control this one"
+            };
+            confirm_owner_async(reason).await?;
+            *wrong_current_passwords().lock().await = 0;
+        }
+    }
+    if !crate::ipc::apply_permanent_password(change.new).await {
+        return Err("the engine didn't store it".to_owned());
+    }
+    let mut options = Config::get_options();
+    options.insert(STRONG_PASSWORD.to_owned(), "Y".to_owned());
+    if let Err(err) = crate::ipc::apply_options(options).await {
+        log::warn!("host policy: couldn't note the password's length: {err}");
+    }
+    log::info!("host policy: the permanent password was changed");
+    Ok(())
+}
+
+/// In the running `--server`: one server app setting, once the owner is confirmed when it
+/// weakens the host.
+async fn set_host_option_running(payload: &str) -> Result<(), String> {
+    let [key, value]: [String; 2] =
+        serde_json::from_str(payload).map_err(|_| "unreadable request".to_owned())?;
+    let mut options = Config::get_options();
+    let stored = change_host_option(&mut options, &key, &value)?;
+    if let Some(reason) = weakens(&key, &stored) {
+        confirm_owner_async(&reason).await?;
+        // The owner may have taken a while, and other settings may have changed meanwhile:
+        // apply this one to the options as they are now, not to the copy read before.
+        options = Config::get_options();
+        change_host_option(&mut options, &key, &value)?;
+    }
+    crate::ipc::apply_options(options).await?;
+    log::info!("host policy: {key} set to {stored:?}");
+    Ok(())
+}
+
+/// One owner check at a time, and none for five seconds after one was refused. A program of
+/// this user can still ask first, just before the server app does, or keep a dialog up most of
+/// the time: the engine can't tell who asked (decision 0044). The dialog names the change.
+static OWNER_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+static OWNER_CHECK_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+async fn confirm_owner_async(reason: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if OWNER_CHECK
+        .lock()
+        .unwrap()
+        .is_some_and(|refused| refused.elapsed() < Duration::from_secs(5))
+    {
+        return Err("macOS didn't confirm this Mac's owner a moment ago; try again in a few \
+            seconds"
+            .to_owned());
+    }
+    if OWNER_CHECK_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("another change is waiting for the owner's answer".to_owned());
+    }
+    let reason = reason.to_owned();
+    let confirmed = tokio::task::spawn_blocking(move || confirm_owner(&reason))
+        .await
+        .unwrap_or(false);
+    OWNER_CHECK_BUSY.store(false, Ordering::SeqCst);
+    *OWNER_CHECK.lock().unwrap() = (!confirmed).then(Instant::now);
+    if confirmed {
+        Ok(())
+    } else {
+        Err(NOT_CONFIRMED.to_owned())
+    }
+}
+
 /// `rdmcd --set-lan-password [--forgot]`, everything on stdin (an argument shows in `ps` for
 /// every user): while a password is set, the current one on the first line and the new one on
-/// the second; with no password yet, or with `--forgot`, only the new one. `--forgot` asks
-/// macOS to confirm the Mac's owner (Touch ID or the login password) instead.
+/// the second; with no password yet, or with `--forgot`, only the new one, and macOS confirms
+/// the Mac's owner (Touch ID or the login password) instead. The running `--server` checks
+/// either and stores the password (decision 0044).
 pub fn cli_set_lan_password(args: &[String]) {
     let forgot = match args {
         [_] => false,
         [_, flag] if flag == "--forgot" => true,
         _ => {
             println!("set-lan-password failed: the passwords go on stdin");
+            return;
+        }
+    };
+    // The running engine knows; this process doesn't read the Keychain (decision 0044).
+    let has_password = match crate::ipc::get_config("permanent-password-set") {
+        Ok(set) => set.as_deref() == Some("Y"),
+        Err(err) if crate::ipc::is_listener_refused(&err) => {
+            println!("set-lan-password failed: {REFUSED}");
+            return;
+        }
+        Err(_) => {
+            println!("set-lan-password failed: {SERVICE_OFF}");
             return;
         }
     };
@@ -258,13 +678,11 @@ pub fn cli_set_lan_password(args: &[String]) {
             .and_then(|line| line.ok())
             .map(|line| line.trim_end_matches('\r').to_owned())
     };
-    if !forgot && Config::has_permanent_password() {
-        let current = next_line().unwrap_or_default();
-        if !current_password_matches(&current) {
-            println!("set-lan-password failed: the current password is wrong");
-            return;
-        }
-    }
+    let current = if !forgot && has_password {
+        Some(next_line().unwrap_or_default())
+    } else {
+        None
+    };
     let Some(password) = next_line().filter(|p| !p.is_empty()) else {
         println!("set-lan-password failed: no password on stdin");
         return;
@@ -272,7 +690,7 @@ pub fn cli_set_lan_password(args: &[String]) {
     // A line left over means the caller counted a current password this Mac doesn't have
     // (or no usable one): storing the first line would set the "current" text instead.
     if next_line().is_some_and(|line| !line.is_empty()) {
-        if forgot || Config::has_permanent_password() {
+        if forgot || has_password {
             println!("set-lan-password failed: more lines on stdin than expected");
         } else {
             println!(
@@ -285,17 +703,16 @@ pub fn cli_set_lan_password(args: &[String]) {
         println!("set-lan-password failed: {problem}");
         return;
     }
-    if let Some(problem) = refused_by_running_engine() {
-        println!("set-lan-password failed: {problem}");
-        return;
-    }
-    if forgot && !confirm_owner() {
-        println!("set-lan-password failed: macOS didn't confirm this Mac's owner");
-        return;
-    }
-    match crate::ipc::set_permanent_password(password) {
-        Ok(_) => println!("Done!"),
-        Err(err) => println!("set-lan-password failed: {err}"),
+    let payload = serde_json::to_string(&PasswordChange {
+        current,
+        new: password,
+    })
+    .unwrap_or_default();
+    match ask_running_to(IPC_SET_PASSWORD, payload) {
+        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Err(err)) => println!("set-lan-password failed: {err}"),
+        Asked::Refused => println!("set-lan-password failed: {REFUSED}"),
+        Asked::Off => println!("set-lan-password failed: {SERVICE_OFF}"),
     }
 }
 
@@ -327,19 +744,28 @@ fn current_password_matches(input: &str) -> bool {
     }
 }
 
+/// macOS's own check of the Mac's owner (Touch ID or the login password), in its own dialog:
+/// "rdmcd is trying to <reason>". Blocks until answered, or OWNER_CHECK_TIMEOUT_SECS.
 #[cfg(target_os = "macos")]
-fn confirm_owner() -> bool {
+fn confirm_owner(reason: &str) -> bool {
     extern "C" {
         fn MacConfirmOwner(reason: *const std::os::raw::c_char, timeout_secs: i32) -> i32;
     }
-    // A byte string, not a c"" literal: flutter_rust_bridge_codegen 1.80.1 parses the whole
-    // crate with syn 1, which panics on C string literals, so the bridge couldn't be generated.
-    let reason = b"replace the Remote Display MC password without the current one\0";
-    unsafe { MacConfirmOwner(reason.as_ptr().cast(), OWNER_CHECK_TIMEOUT_SECS) == 1 }
+    // A CString, not a c"" literal: flutter_rust_bridge_codegen 1.80.1 parses the whole crate
+    // with syn 1, which panics on C string literals, so the bridge couldn't be generated.
+    let Ok(reason) = std::ffi::CString::new(reason) else {
+        return false;
+    };
+    let confirmed = unsafe { MacConfirmOwner(reason.as_ptr(), OWNER_CHECK_TIMEOUT_SECS) == 1 };
+    log::info!(
+        "host policy: owner check {}",
+        if confirmed { "confirmed" } else { "not confirmed" }
+    );
+    confirmed
 }
 
 #[cfg(not(target_os = "macos"))]
-fn confirm_owner() -> bool {
+fn confirm_owner(_reason: &str) -> bool {
     let _ = OWNER_CHECK_TIMEOUT_SECS;
     false
 }
@@ -541,6 +967,155 @@ mod tests {
         }
         assert!(!budget.take(start + Duration::from_millis(900)));
         assert!(budget.take(start + Duration::from_millis(1000)));
+    }
+
+    // remotedisplay: what needs the owner (decision 0044). With this test's own configuration:
+    // nothing stored, so every power is at its default.
+    #[test]
+    fn turning_things_on_asks_for_the_owner_and_turning_them_off_does_not() {
+        apply();
+        for power in [
+            "enable-terminal",
+            "enable-file-transfer",
+            "enable-tunnel",
+            "enable-remote-restart",
+        ] {
+            assert!(weakens(power, "Y").is_some(), "{power}");
+            assert!(weakens(power, "N").is_none(), "{power}");
+        }
+        assert!(weakens(LOCK_AFTER_LAST_SESSION, "N").is_some());
+        assert!(weakens(LOCK_AFTER_LAST_SESSION, "Y").is_none());
+        // No whitelist yet: setting one narrows, clearing one changes nothing.
+        assert!(weakens("whitelist", TAILSCALE_ONLY).is_none());
+        assert!(weakens("whitelist", "").is_none());
+        assert!(weakens("access-mode", "view").is_none());
+        for (key, value) in [
+            ("enable-privacy-mode", "Y"),
+            ("enable-lan-discovery", "Y"),
+            ("keep-awake-during-incoming-sessions", "N"),
+            ("allow-auto-disconnect", "Y"),
+        ] {
+            assert!(weakens(key, value).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_plain_options_write_may_change_only_the_device_forward_switch() {
+        // As in the running engine: the held keys are in place before anything is compared.
+        apply();
+        let current = Config::get_options();
+        let mut forward = current.clone();
+        forward.insert(
+            crate::server::device_forward::OPTION.to_owned(),
+            "Y".to_owned(),
+        );
+        assert_eq!(guarded_option_change(&forward), None);
+        let mut terminal = current.clone();
+        terminal.insert("enable-terminal".to_owned(), "Y".to_owned());
+        assert_eq!(
+            guarded_option_change(&terminal).as_deref(),
+            Some("enable-terminal")
+        );
+        let mut whitelist = current;
+        whitelist.insert("whitelist".to_owned(), "0.0.0.0".to_owned());
+        assert_eq!(guarded_option_change(&whitelist).as_deref(), Some("whitelist"));
+    }
+
+    #[test]
+    fn a_password_request_carries_the_current_password_or_none() {
+        let with: PasswordChange =
+            serde_json::from_str(r#"{"current":"old-one-here","new":"twelve-chars"}"#).unwrap();
+        assert_eq!(with.current.as_deref(), Some("old-one-here"));
+        let without: PasswordChange =
+            serde_json::from_str(r#"{"current":null,"new":"twelve-chars"}"#).unwrap();
+        assert!(without.current.is_none());
+    }
+
+    // The guard on a real IPC connection, from both ends (decision 0044). No request here
+    // reaches the owner's check: it would put a dialog on the screen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_host_ipc_hands_out_no_secrets_and_takes_no_weakening_write() {
+        use crate::ipc::{ConnectionTmpl, Data};
+        use parity_tokio_ipc::Endpoint;
+        let path = std::env::temp_dir()
+            .join(format!("rdmc-guard-{}", std::process::id()))
+            .to_string_lossy()
+            .to_string();
+        std::fs::remove_file(&path).ok();
+        let mut incoming = Endpoint::new(path.clone()).incoming().unwrap();
+        let mut peer = ConnectionTmpl::new(Endpoint::connect(&path).await.unwrap());
+        let mut host = ConnectionTmpl::new(incoming.next().await.unwrap().unwrap());
+        std::fs::remove_file(&path).ok();
+
+        async fn answer<T>(
+            host: &mut crate::ipc::Connection,
+            peer: &mut ConnectionTmpl<T>,
+            data: Data,
+        ) -> (bool, Option<Data>)
+        where
+            T: tokio::io::AsyncRead + tokio::io::AsyncWrite + std::marker::Unpin,
+        {
+            let handled = guard_ipc(&data, host).await;
+            let reply = if handled {
+                peer.next_timeout(2000).await.ok().flatten()
+            } else {
+                None
+            };
+            (handled, reply)
+        }
+        for name in SECRET_READS {
+            let (handled, reply) =
+                answer(&mut host, &mut peer, Data::Config((name.to_string(), None))).await;
+            assert!(handled, "{name}");
+            assert!(
+                matches!(&reply, Some(Data::Config((n, None))) if n == name),
+                "{name}: {reply:?}"
+            );
+        }
+        let (handled, reply) = answer(
+            &mut host,
+            &mut peer,
+            Data::Config(("permanent-password".to_owned(), Some("new-one-of-twelve".to_owned()))),
+        )
+        .await;
+        assert!(handled);
+        assert!(matches!(&reply, Some(Data::Config((_, Some(v)))) if v == "N"), "{reply:?}");
+        for name in ["salt", "id", "unlock-pin", "temporary-password"] {
+            // Refused without an answer, as upstream's handler gives none.
+            let data = Data::Config((name.to_owned(), Some("x".to_owned())));
+            assert!(guard_ipc(&data, &mut host).await, "{name}");
+        }
+        let (handled, reply) = answer(&mut host, &mut peer, Data::SyncConfig(None)).await;
+        assert!(handled);
+        assert!(matches!(reply, Some(Data::SecurityConfigError(_))), "{reply:?}");
+        let mut options = Config::get_options();
+        options.insert(keys::OPTION_ENABLE_TERMINAL.to_owned(), "Y".to_owned());
+        let (handled, reply) = answer(&mut host, &mut peer, Data::Options(Some(options))).await;
+        assert!(handled);
+        assert!(matches!(reply, Some(Data::SecurityConfigError(_))), "{reply:?}");
+        // A wrong current password is refused before anything asks the owner.
+        let request = r#"{"current":"not-the-password","new":"a-new-one-of-twelve"}"#;
+        let (handled, reply) = answer(
+            &mut host,
+            &mut peer,
+            Data::Config((IPC_SET_PASSWORD.to_owned(), Some(request.to_owned()))),
+        )
+        .await;
+        assert!(handled);
+        assert!(
+            matches!(&reply, Some(Data::Config((_, Some(v)))) if v.starts_with("N:")),
+            "{reply:?}"
+        );
+        // Everything else goes on to the engine's own handler.
+        let (handled, _) = answer(&mut host, &mut peer, Data::Options(None)).await;
+        assert!(!handled);
+        let (handled, _) = answer(
+            &mut host,
+            &mut peer,
+            Data::Config(("permanent-password-set".to_owned(), None)),
+        )
+        .await;
+        assert!(!handled);
     }
 
     #[test]

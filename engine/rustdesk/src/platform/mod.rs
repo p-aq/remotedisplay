@@ -18,6 +18,10 @@ pub mod macos;
 #[cfg(target_os = "macos")]
 pub mod macos_camera_capture;
 
+// remotedisplay: IPC peers by code signature, secrets in the login Keychain (decision 0044).
+#[cfg(target_os = "macos")]
+pub mod macos_identity;
+
 // remotedisplay: the controller's microphone access for microphone forwarding.
 #[cfg(target_os = "macos")]
 pub mod macos_mic_capture;

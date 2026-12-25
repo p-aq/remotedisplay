@@ -1,7 +1,11 @@
 #!/bin/bash
-# Builds and SIGNS the client. The --deep + disable-library-validation
-# signing is MANDATORY: without it the .app crashes on launch with "Library
-# not loaded: FlutterMacOS.framework" (macOS library validation).
+# Builds and SIGNS the client. --deep signs every framework and library with the app's own
+# identity. Signed ad hoc there is no team for them to share, so macOS's library validation
+# would refuse FlutterMacOS.framework at launch ("Library not loaded"): an ad hoc build keeps
+# disable-library-validation (Release.entitlements). Signed with the team's identity, every
+# nested library carries the same team, so the build drops it (Release-team.entitlements):
+# the app then loads no library of another team, with its camera and microphone permission
+# (decision 0044).
 set -e
 export PATH="$HOME/flutter/bin:$PATH"   # Flutter 3.24.5
 cd "$(dirname "$0")"
@@ -24,7 +28,8 @@ SIGN_ID="${SIGN_ID:-$(../server-mac/sign-identity.sh || true)}" # it exits 1 wit
 if [ -n "$SIGN_ID" ]; then echo "Signing with: $SIGN_ID"; else echo "WARNING: no identity of the team, ad-hoc signing"; SIGN_ID=-; fi
 # --timestamp: secure timestamp, required by notarization (ignored for ad-hoc signing).
 TS=--timestamp; [ "$SIGN_ID" = - ] && TS=
+ENTITLEMENTS=macos/Runner/Release-team.entitlements; [ "$SIGN_ID" = - ] && ENTITLEMENTS=macos/Runner/Release.entitlements
 codesign --force --deep --options runtime $TS \
-  --entitlements macos/Runner/Release.entitlements --sign "$SIGN_ID" "$APP"
+  --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 echo "OK -> $APP  (cp -R to /Applications to install)"

@@ -93,13 +93,15 @@ NOT committed, as upstream: generate it with `flutter_rust_bridge_codegen` 1.80.
 
 ## What is ours (delta summary)
 
-`bash engine/diff.sh --stat` as of 2026-12-24: **82 files (+13,329/−265) on top of upstream
-1.5.5** (`c8fcee5`), plus 2 files of `libs/hbb_common` (+93/−13) on top of hbb_common@4aa4ed2
-and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 86 files. Deleting `.gitmodules`, one
-of the 82 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
-itself. Before the 1.5.5 sync the same diff against 1.5.1~11 was 85 files; the one more is
-`src/ipc/auth.rs`. The table below covers every file, and decision 0043 accounts for each
-line that differs between the two.
+`bash engine/diff.sh --stat` as of 2026-12-25: **86 files (+14,888/−276) on top of upstream
+1.5.5** (`c8fcee5`), plus 3 files of `libs/hbb_common` (+612/−13) on top of hbb_common@4aa4ed2
+and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 91 files. Deleting `.gitmodules`, one
+of the 86 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
+itself. Before the 1.5.5 sync the same diff against 1.5.1~11 was 85 files; the one more at
+the sync was `src/ipc/auth.rs`, and decision 0043 accounts for each line that differs
+between the two. Decision 0044 added `src/platform/macos_code_identity.mm`,
+`src/platform/macos_identity.rs`, `src/ui_cm_interface.rs`, `src/whiteboard/server.rs` and
+`libs/hbb_common/src/config/secret_store.rs`. The table below covers every file.
 
 | Area | What |
 |---|---|
@@ -108,6 +110,7 @@ line that differs between the two.
 | `src/ipc/auth.rs`, `src/ipc.rs`, `src/host_policy.rs`, `src/core_main.rs` | the host build checks a same-user peer's executable on the main IPC socket, which upstream's #17235 does only when `is_installed()`, never true for this fork's apps, and upstream's waits for that check follow it; the settings commands say when the running engine refuses them (`HOOKS.md` E21, decision 0043) |
 | `libs/hbb_common/src/config.rs` | serverless defaults: `RENDEZVOUS_SERVERS = ["127.0.0.1"]` and a blank `RS_PUB_KEY` (no RustDesk server, nor its key), `is_serverless_lan()` (every configured rendezvous server is loopback), which `src/common.rs`, `src/hbbs_http/sync.rs`, `libs/scrap/src/common/codec.rs` and others ask; `ORG` empty, so the settings are in `~/Library/Preferences/RemoteDisplayMC` (`HOOKS.md` E22) |
 | `src/common.rs`, `src/hbbs_http/sync.rs`, `src/rendezvous_mediator.rs` | nothing goes to a server in serverless mode: no NAT test, no heartbeat or sysinfo (the lazy sender is also started by incoming connections), no software-update check, no audit; the host name is macOS's `LocalHostName`, not the network-dependent kernel host name (`HOOKS.md` E22) |
+| `src/platform/macos_code_identity.mm`, `src/platform/macos_identity.rs`, `build.rs`, `src/platform/mod.rs`, `src/ipc/auth.rs`, `src/ipc.rs`, `src/ui_cm_interface.rs`, `src/whiteboard/server.rs`, `src/server.rs`, `src/host_policy.rs`, `src/core_main.rs`, `libs/hbb_common/src/config.rs`, `libs/hbb_common/src/config/secret_store.rs` | same-user hardening on macOS: IPC peers and listeners checked by audit token and code signature on every socket (`""`, `_cm`, `_whiteboard`, `_url`), the IPC folder in the per-user temporary folder and checked for its owner, no hash, salt or temporary password over IPC, password and setting changes through `host_policy` with the owner's check for anything that weakens the host, the host's password hash and the controller's saved passwords in the Keychain (`HOOKS.md` E25, decision 0044) |
 | `src/core_main.rs` | the engine's own command-line additions: `--cm-no-ui`, `REMOTEDISPLAY_NO_SERVER` for clients, `--camera-test-pattern`, `--set-device-forward`, `--set-lan-password`, `--set-host-option`, `--host-options`, `--host-key-fingerprint`, the status files (`rdmc-perms.json`, `rdmc-forwarding.json`, `rdmc-sessions.json`), and two test commands: `--check-perms` (Accessibility and Screen Recording, checked in a fresh process, as JSON, for the server app) and `--test-inject` (moves the pointer to 400,400 and prints where it was; nothing else) (`HOOKS.md` E23) |
 | `src/server/connection.rs`, `src/client/io_loop.rs`, `src/flutter.rs`, `src/ui_session_interface.rs` | video recovery: the host accepts one refresh per display every 1.5 s (`REFRESH_LIMITER`; requests every 0.2 s kept a hardware encoder from ever sending a frame); the controller asks for a refresh when a display's queue overflows, at most every few seconds (`last_overflow_refresh`), and counts frames the renderer refused for their size, so a decoder stuck on an old size is restarted (`HOOKS.md` E24) |
 | `src/server/connection.rs` (resolution changes), `src/platform/macos.rs` / `macos.mm` (`display_is_virtual`, `change_resolution_nearest`) | on a Mac host a controller can resize only a virtual display, to the mode nearest its window; physical displays are never resized from remote, and the size cached in the controller's peer config is never applied (it is keyed by display index) (`HOOKS.md` E24) |

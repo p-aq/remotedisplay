@@ -78,7 +78,26 @@ struct MainWindowView: View {
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5)).foregroundStyle(.orange)
             }
+            if !c.serviceRunning, c.screenOK || c.accessibilityOK {
+                grantsNote
+            }
         }
+    }
+
+    /// Where the service switch is: off stops the engine, but macOS keeps its permissions, and
+    /// another program running as this user could start the engine again with them (decision
+    /// 0044). Taking them back is the owner's choice, in System Settings.
+    private var grantsNote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Turning the service off doesn't take back Screen Recording or Accessibility. While the engine keeps them, another program running as you could start it again. To take them back, turn Remote Display MC Server off in both lists; turn them on again before the next session.",
+                  systemImage: "info.circle")
+            HStack(spacing: 8) {
+                Button("Screen Recording…") { Permissions.openScreenRecordingSettings() }
+                Button("Accessibility…") { Permissions.openAccessibilitySettings() }
+            }
+            .controlSize(.small)
+        }
+        .font(.system(size: 12.5)).foregroundStyle(.secondary)
     }
 
     // MARK: - Setup checklist
