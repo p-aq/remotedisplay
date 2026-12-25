@@ -586,10 +586,11 @@ pub(crate) fn log_rejected_windows_ipc_connection(
 }
 
 // remotedisplay: upstream checks a same-user peer's executable only when is_installed(), that is
-// when running from /Applications/<app name>.app. Here that is the controller's bundle
-// (RemoteDisplayMC.app); the host engine runs as rdmcd inside "Remote Display MC Server.app", or
-// as a test build, so is_installed() is false there and every same-user process got in. The host
-// build always checks: the server app's command-line calls run the same rdmcd. The other uses of
+// when running from /Applications/<app name>.app, here /Applications/RemoteDisplayMC.app. Neither
+// app is installed under that name: the controller ships as "Remote Display MC.app", and the host
+// engine runs as rdmcd inside "Remote Display MC Server.app" (or as a test build). So
+// is_installed() is false on the host and every same-user process got in. The host build always
+// checks: the server app's command-line calls run the same rdmcd. The other uses of
 // is_installed() keep upstream's meaning (decision 0043).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main_ipc_checks_peer_executable() -> bool {
