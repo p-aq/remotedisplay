@@ -1,0 +1,40 @@
+# RustSec advisories for the engine's dependencies, as the Mac builds resolve them
+# (.github/deny.toml). A new advisory fails this job until someone reads it and either updates
+# the crate or adds it to deny.toml's list with the reason it doesn't reach these apps. Its own
+# workflow, so a new advisory never blocks an unrelated change (decision 0048). The weekly run
+# works once this file is on the default branch: GitHub runs schedules only there.
+name: Advisories
+
+on:
+  pull_request:
+    branches: [phase0/spike, feature/camera-audio-forwarding]
+    paths:
+      - engine/rustdesk/Cargo.lock
+      - engine/rustdesk/**/Cargo.toml
+      - .github/deny.toml
+      - .github/workflows/advisories.yml
+  push:
+    branches: [phase0/spike, feature/camera-audio-forwarding]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: Engine advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-deny@0.22.2
+      - name: cargo deny check advisories
+        run: |
+          cargo deny --manifest-path engine/rustdesk/Cargo.toml --config .github/deny.toml \
+            --locked check --show-stats advisories

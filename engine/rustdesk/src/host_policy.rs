@@ -60,7 +60,7 @@ const OFF_BY_DEFAULT: [&str; 8] = [
 ];
 
 /// The server app's on/off switches.
-const SWITCHES: [&str; 9] = [
+const SWITCHES: [&str; 10] = [
     keys::OPTION_ENABLE_TERMINAL,
     keys::OPTION_ENABLE_FILE_TRANSFER,
     keys::OPTION_ENABLE_TUNNEL,
@@ -70,6 +70,9 @@ const SWITCHES: [&str; 9] = [
     keys::OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS,
     keys::OPTION_ALLOW_AUTO_DISCONNECT,
     LOCK_AFTER_LAST_SESSION,
+    // With two-factor login on, "Trust this device" in a controller's code prompt; on unless
+    // set to "N" (upstream's default; decision 0048).
+    keys::OPTION_ENABLE_TRUSTED_DEVICES,
 ];
 
 /// The host's own "lock this Mac when the last session ends", whatever the controller asks;
@@ -107,6 +110,8 @@ pub fn enforce_at_start() {
         }
     }
     apply();
+    // The two-factor key, from the login Keychain (decision 0048).
+    crate::host_2fa::load_at_start();
 }
 
 /// The value `--set-host-option` stores for `value`, or None when the server app has no such
@@ -164,6 +169,13 @@ fn report(options: &HashMap<String, String>) -> String {
     for key in [PASSWORD_SET, STRONG_PASSWORD] {
         out.insert(key.to_owned(), if get(key) == "Y" { "Y" } else { "N" }.to_owned());
     }
+    // Two-factor login (decision 0048): "Y", "N" or "unreadable"; the trusted controllers'
+    // names, one per line, when the running engine said.
+    for key in [TWO_FACTOR, TWO_FACTOR_TRUSTED] {
+        if let Some(value) = options.get(key) {
+            out.insert(key.to_owned(), value.clone());
+        }
+    }
     serde_json::to_string(&out).unwrap_or_default()
 }
 
@@ -182,7 +194,7 @@ pub fn cli_set_host_option(args: &[String]) {
     apply();
     let payload = serde_json::to_string(&[key, value]).unwrap_or_default();
     match ask_running_to(IPC_SET_HOST_OPTION, payload) {
-        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Ok(_)) => println!("Done!"),
         Asked::Answer(Err(err)) => println!("set-host-option failed: {err}"),
         Asked::Refused => println!("set-host-option failed: {REFUSED}"),
         Asked::Off => match set_host_option_in_file(key, value) {
@@ -205,7 +217,7 @@ pub fn cli_close_session(args: &[String]) {
         }
     };
     match ask_running_to(IPC_CLOSE_SESSION, payload) {
-        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Ok(_)) => println!("Done!"),
         Asked::Answer(Err(err)) => println!("close-session failed: {err}"),
         Asked::Refused => println!("close-session failed: {REFUSED}"),
         Asked::Off => println!("close-session failed: the service is off, so no one is connected"),
@@ -299,6 +311,9 @@ fn weakens(key: &str, stored: &str) -> Option<String> {
             .then(|| "give remote sessions full control of this Mac again".to_owned()),
         LOCK_AFTER_LAST_SESSION => (stored == "N" && on(LOCK_AFTER_LAST_SESSION))
             .then(|| "stop locking this Mac when a remote session ends".to_owned()),
+        keys::OPTION_ENABLE_TRUSTED_DEVICES => (stored == "Y"
+            && !on(keys::OPTION_ENABLE_TRUSTED_DEVICES))
+        .then(|| "let trusted controllers log in without a two-factor code".to_owned()),
         _ => None,
     }
 }
@@ -312,8 +327,32 @@ pub fn cli_host_options() {
         _ => password_saved(),
     };
     options.insert(PASSWORD_SET.to_owned(), if set { "Y" } else { "N" }.to_owned());
+    match crate::host_2fa::running_state() {
+        Some(state) => {
+            let on = state["on"].as_str().unwrap_or("N").to_owned();
+            let trusted: Vec<&str> = state["trusted"]
+                .as_array()
+                .map(|names| names.iter().filter_map(|n| n.as_str()).collect())
+                .unwrap_or_default();
+            options.insert(TWO_FACTOR.to_owned(), on);
+            options.insert(TWO_FACTOR_TRUSTED.to_owned(), trusted.join("\n"));
+        }
+        // With the service off: whether the Keychain has a key, from the item's attributes
+        // (no macOS prompt). The trusted controllers aren't known then.
+        None => {
+            #[cfg(target_os = "macos")]
+            if let Ok(has) = crate::platform::macos_identity::keychain_has(crate::host_2fa::ACCOUNT)
+            {
+                options.insert(TWO_FACTOR.to_owned(), if has { "Y" } else { "N" }.to_owned());
+            }
+        }
+    }
     println!("{}", report(&options));
 }
+
+/// Only in `--host-options`'s report: two-factor login, and the controllers it trusts.
+const TWO_FACTOR: &str = "rd-2fa";
+const TWO_FACTOR_TRUSTED: &str = "rd-2fa-trusted";
 
 /// With the service off: a password in the Keychain, where `--server` keeps it, or one the
 /// file still holds from before (decision 0044). This process doesn't read the item.
@@ -438,9 +477,10 @@ const GUARDED_WRITES: [&str; 5] = [
     "temporary-password",
 ];
 
-enum Asked {
-    /// The running `--server`'s answer.
-    Answer(Result<(), String>),
+pub(crate) enum Asked {
+    /// The running `--server`'s answer: what it sent back after "Y:" (empty after "Y"), or why
+    /// not.
+    Answer(Result<String, String>),
     /// No `--server` listens.
     Off,
     /// One listens but closed the connection, or didn't answer in time.
@@ -450,7 +490,7 @@ enum Asked {
 /// Sends one of the policy's messages to the running `--server` and waits for its answer,
 /// which can take as long as the owner takes to answer macOS's check.
 #[tokio::main(flavor = "current_thread")]
-async fn ask_running_to(name: &str, payload: String) -> Asked {
+pub(crate) async fn ask_running_to(name: &str, payload: String) -> Asked {
     use crate::ipc::{connect, Data};
     let mut conn = match connect(1000, "").await {
         Ok(conn) => conn,
@@ -468,10 +508,11 @@ async fn ask_running_to(name: &str, payload: String) -> Asked {
     let wait = (OWNER_CHECK_TIMEOUT_SECS as u64 + 10) * 1000;
     match conn.next_timeout(wait).await {
         Ok(Some(Data::Config((answer, Some(value))))) if answer == name => {
-            Asked::Answer(match value.strip_prefix("N:") {
-                None if value == "Y" => Ok(()),
-                Some(why) => Err(why.to_owned()),
-                None => Err(value),
+            Asked::Answer(match (value.strip_prefix("N:"), value.strip_prefix("Y:")) {
+                (None, None) if value == "Y" => Ok(String::new()),
+                (None, Some(data)) => Ok(data.to_owned()),
+                (Some(why), _) => Err(why.to_owned()),
+                (None, None) => Err(value),
             })
         }
         _ => Asked::Refused,
@@ -511,6 +552,21 @@ pub(crate) async fn guard_ipc(data: &crate::ipc::Data, stream: &mut crate::ipc::
         Data::Config((name, Some(payload))) if name == IPC_CLOSE_SESSION => {
             let result = close_session(payload);
             reply(stream, name, result).await;
+            true
+        }
+        // Two-factor login (decision 0048); a set-up's new key comes back after "Y:".
+        Data::Config((name, Some(payload))) if name.starts_with("rdmc-2fa-") => {
+            let value = match crate::host_2fa::handle_ipc(name, payload).await {
+                Some(Ok(data)) if data.is_empty() => "Y".to_owned(),
+                Some(Ok(data)) => format!("Y:{data}"),
+                Some(Err(err)) => format!("N:{err}"),
+                None => "N:unknown request".to_owned(),
+            };
+            hbb_common::allow_err!(
+                stream
+                    .send(&crate::ipc::Data::Config((name.clone(), Some(value))))
+                    .await
+            );
             true
         }
         Data::Config((name, Some(_))) if GUARDED_WRITES.contains(&name.as_str()) => {
@@ -673,7 +729,7 @@ async fn set_host_option_running(payload: &str) -> Result<(), String> {
 static OWNER_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 static OWNER_CHECK_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-async fn confirm_owner_async(reason: &str) -> Result<(), String> {
+pub(crate) async fn confirm_owner_async(reason: &str) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     if OWNER_CHECK
         .lock()
@@ -764,7 +820,7 @@ pub fn cli_set_lan_password(args: &[String]) {
     })
     .unwrap_or_default();
     match ask_running_to(IPC_SET_PASSWORD, payload) {
-        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Ok(_)) => println!("Done!"),
         Asked::Answer(Err(err)) => println!("set-lan-password failed: {err}"),
         Asked::Refused => println!("set-lan-password failed: {REFUSED}"),
         Asked::Off => println!("set-lan-password failed: {SERVICE_OFF}"),

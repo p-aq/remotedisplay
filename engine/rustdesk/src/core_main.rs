@@ -628,6 +628,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             // remotedisplay: the settings in effect, for the server app's window (decision 0042).
             crate::host_policy::cli_host_options();
             return None;
+        } else if args[0] == "--two-factor" {
+            // remotedisplay: two-factor login's set-up, from the server app (decision 0048).
+            if !is_cli_setting_change_disabled() {
+                crate::host_2fa::cli(&args);
+            }
+            return None;
         } else if args[0] == "--set-unlock-pin" {
             if config::Config::is_disable_unlock_pin() {
                 println!("Unlock PIN is disabled!");
