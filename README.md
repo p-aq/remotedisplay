@@ -134,7 +134,7 @@ so macOS opens them without Gatekeeper warnings.
   them (physical ones and any virtual display added with SimpleDisplay) and ignores the
   reconfiguration noise a hardware mirror produces, so a mirrored display no longer
   restarts the video every second.
-- `engine/rustdesk/` — a vendored fork of RustDesk 1.5.1 with the changes listed in
+- `engine/rustdesk/` — a vendored fork of RustDesk 1.5.5 with the changes listed in
   [`HOOKS.md`](HOOKS.md) and [`tools/patches/`](tools/patches/): serverless LAN
   discovery, the Tailscale address given at login, the host's own policy and settings
   ([decision 0042](docs/architecture/decisions/0042-host-policy-and-settings.md)), and
@@ -177,5 +177,6 @@ support on [Ko-fi](https://ko-fi.com/samuelriotz).
 Remote Display MC is free software under the **GNU Affero General Public License v3.0**
 (see [`LICENSE`](LICENSE)). It contains a modified copy of
 [RustDesk](https://github.com/rustdesk/rustdesk) (© RustDesk contributors, AGPL-3.0);
-see [`NOTICE.md`](NOTICE.md). RustDesk is a trademark of its owners; this project is not
+see [`NOTICE.md`](NOTICE.md), and [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt) for the
+codec libraries in the engine. RustDesk is a trademark of its owners; this project is not
 affiliated with them.

@@ -47,6 +47,9 @@ if (-not (Test-Path $dllDst)) { throw "missing $dllDst (build the engine first)"
 # (they end up in the portable ZIP and, via {#SourceDir}\*, in the installer).
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $release 'LICENSE.txt') -Force
 Copy-Item (Join-Path $root 'NOTICE.md') (Join-Path $release 'NOTICE.md') -Force
+# Not done for Windows yet (#98, #106): THIRD-PARTY-LICENSES.txt describes the Mac build. The
+# Windows engine's FFmpeg is built with --enable-gpl (engine/rustdesk/res/vcpkg/ffmpeg/portfile.cmake),
+# so a Windows release must carry the GPL's text and a licence file for the libraries that build links.
 
 # 1) Portable ZIP (the Release folder runs from anywhere, no install needed)
 $zip = Join-Path $out "RDMC-$version-windows-x64-portable.zip"
