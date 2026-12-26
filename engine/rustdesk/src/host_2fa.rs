@@ -43,6 +43,18 @@ const PENDING_TRIES: u32 = 5;
 
 /// The key's item in the store (the login Keychain's account on macOS).
 pub const ACCOUNT: &str = secret_store::HOST_TWO_FACTOR_ACCOUNT;
+/// In the settings file, no secret: "Y" while two-factor login is on. A missing or unreadable
+/// item then means no login, rather than logins with the password alone; without it, a
+/// Keychain that doesn't answer leaves a Mac that never used two-factor login as it was.
+pub const ON_MARKER: &str = "rd-two-factor";
+
+fn marked() -> bool {
+    Config::get_option(ON_MARKER) == "Y"
+}
+
+fn mark(on: bool) {
+    Config::set_option(ON_MARKER.to_owned(), if on { "Y" } else { "" }.to_owned());
+}
 
 enum Key {
     Off,
@@ -139,6 +151,9 @@ pub fn load_at_start() {
             }) {
             Ok((stored, totp)) => {
                 log::info!("two-factor login is on (decision 0048)");
+                if !marked() {
+                    mark(true);
+                }
                 Key::On { stored, totp }
             }
             Err(err) => {
@@ -150,13 +165,27 @@ pub fn load_at_start() {
             }
         },
         Ok(None) if !from_file.is_empty() => migrate(&from_file),
-        Ok(None) => Key::Off,
-        Err(err) => {
+        Ok(None) if marked() => {
             log::error!(
-                "two-factor: the login Keychain didn't answer ({err}); logins need a code no one \
-                 has until it does"
+                "two-factor: the key is gone from the login Keychain; logins need a code no one \
+                 has until it is turned off or set up again in the server app"
             );
             Key::Unreadable
+        }
+        Ok(None) => Key::Off,
+        Err(err) if marked() || !from_file.is_empty() => {
+            log::error!(
+                "two-factor: the login Keychain didn't answer ({err}); logins need a code no one \
+                 has until the service starts with it answering"
+            );
+            Key::Unreadable
+        }
+        Err(err) => {
+            log::warn!(
+                "two-factor: the login Keychain didn't answer ({err}); two-factor login was never \
+                 on here, so it stays off"
+            );
+            Key::Off
         }
     };
     if !from_file.is_empty() {
@@ -187,6 +216,7 @@ fn migrate(option: &str) -> Key {
     match secret_store::set_host_secret(ACCOUNT, stored.as_bytes()) {
         Ok(()) => {
             log::info!("two-factor: moved the key from the settings file into the login Keychain");
+            mark(true);
             Key::On { stored, totp }
         }
         Err(err) => {
@@ -433,6 +463,7 @@ mod running {
         let stored = serde_json::to_string(&info).map_err(|err| err.to_string())?;
         secret_store::set_host_secret(ACCOUNT, stored.as_bytes())
             .map_err(|err| format!("the login Keychain didn't keep the key: {err}"))?;
+        mark(true);
         {
             let mut state = STATE.lock().unwrap();
             state.key = Some(Key::On { stored, totp });
@@ -453,6 +484,7 @@ mod running {
         confirm_owner_async("turn off two-factor login for Remote Display MC Server").await?;
         secret_store::delete_host_secret(ACCOUNT)
             .map_err(|err| format!("the login Keychain didn't remove the key: {err}"))?;
+        mark(false);
         STATE.lock().unwrap().key = Some(Key::Off);
         forget_trusted_devices().await;
         log::info!("two-factor login turned off");

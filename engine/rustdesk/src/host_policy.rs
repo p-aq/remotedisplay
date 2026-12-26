@@ -343,7 +343,13 @@ pub fn cli_host_options() {
             #[cfg(target_os = "macos")]
             if let Ok(has) = crate::platform::macos_identity::keychain_has(crate::host_2fa::ACCOUNT)
             {
-                options.insert(TWO_FACTOR.to_owned(), if has { "Y" } else { "N" }.to_owned());
+                let marked = Config::get_option(crate::host_2fa::ON_MARKER) == "Y";
+                let state = match (has, marked) {
+                    (true, _) => "Y",
+                    (false, true) => "unreadable",
+                    (false, false) => "N",
+                };
+                options.insert(TWO_FACTOR.to_owned(), state.to_owned());
             }
         }
     }
