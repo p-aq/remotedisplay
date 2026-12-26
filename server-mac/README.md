@@ -351,10 +351,11 @@ with `CameraExtension/Extension.entitlements` (sandbox, app group), and the app 
 entitlement and the app group. Nothing is signed with `--deep`. Without the profiles the app
 keeps `Entitlements.plist`, as before. The extension checks every sink client by asking the
 kernel, by pid, how the program was signed: where the kernel answers, only `rdmcd` signed by
-the same team may feed the camera. Where the extension's sandbox forbids the question, any
-program may, one at a time, and the app names one that isn't the engine (decisions 0033,
-0047). Any program may play into Remote Display Microphone; the app names one that isn't the
-engine. The microphone's driver is
+the same team may feed the camera, though a copy of it that another account runs passes too.
+Where the extension's sandbox forbids the question, any program may, one at a time. Either
+way the app names a feeder that isn't its engine (decisions 0033, 0047). Any program may play
+into Remote Display Microphone; the app names one that isn't the engine, at its next look
+(every 2 s). The microphone's driver is
 signed on its own too, with its identifier `io.github.p-aq.rdmc.server.mic` and no
 entitlements, before `rdmcd`: coreaudiod loads it, and codesign doesn't count
 `Library/Audio` as nested code, so `--deep` wouldn't sign it.

@@ -386,6 +386,9 @@ pub struct Forwards {
     frames: u64,
     dropped: u64,
     mic_frames: u64,
+    /// A microphone forward ended by a frame after the owner's switch went off; the tick
+    /// tells the controller.
+    mic_cut: bool,
 }
 
 fn response(kind: Kind, accepted: bool, reason: &str) -> Message {
@@ -446,6 +449,7 @@ impl Forwards {
             frames: 0,
             dropped: 0,
             mic_frames: 0,
+            mic_cut: false,
         }
     }
 
@@ -591,9 +595,12 @@ impl Forwards {
     }
 
     pub fn on_audio_frame(&mut self, frame: AudioFrame) {
-        // The owner's switch, on every frame as for the camera; the tick then ends the
-        // forward and tells the controller.
+        // The owner's switch, on every frame as for the camera. Ending the feed here also
+        // stops the audio already queued and buffered (decision 0047); the tick tells the
+        // controller.
         if self.mic.is_some() && !(self.sinks.allowed)() {
+            self.stop_mic(NOT_ALLOWED);
+            self.mic_cut = true;
             return;
         }
         if let Some(mic) = self.mic.as_mut().map(|m| m.get_mut().unwrap()) {
@@ -661,6 +668,8 @@ impl Forwards {
         if self.mic.is_some() && mic != READY {
             self.stop_mic(mic);
             out.push(response(Kind::MICROPHONE, false, mic));
+        } else if std::mem::take(&mut self.mic_cut) {
+            out.push(response(Kind::MICROPHONE, false, NOT_ALLOWED));
         }
         out
     }
@@ -1283,11 +1292,26 @@ mod tests {
         let senders = Senders::default();
         let h = mic_host();
         let mut conn = connection(1, &h, &senders);
+        conn.capabilities("Test Controller");
         conn.on_message(mic_on());
         conn.on_audio_frame(audio_frame(1));
         h.allowed.store(false, Ordering::SeqCst);
         conn.on_audio_frame(audio_frame(2));
         assert_eq!(*h.heard.lock().unwrap(), ["frame 1"], "before the tick ends it");
+        assert!(!conn.receiving_mic(), "the feed ends with that frame");
+        assert_eq!(h.open_mics.load(Ordering::SeqCst), 0, "and its output with it");
+        // The switch back on before the tick: the controller still hears that it ended.
+        h.allowed.store(true, Ordering::SeqCst);
+        let out = conn.on_tick();
+        let stop = out
+            .iter()
+            .find(|m| m.has_device_forward_response())
+            .expect("a stop");
+        let stop = stop.device_forward_response();
+        assert_eq!(stop.kind.enum_value(), Ok(Kind::MICROPHONE));
+        assert!(!stop.accepted);
+        assert_eq!(stop.reason, NOT_ALLOWED);
+        assert!(conn.on_tick().iter().all(|m| !m.has_device_forward_response()), "once");
     }
 
     #[test]

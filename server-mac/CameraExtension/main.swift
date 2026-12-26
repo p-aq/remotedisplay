@@ -59,6 +59,10 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
     private let feederLock = NSLock()
     private var feederPid: pid_t?
     private var sinkRunning = false
+    /// Counts `startStream`s, so a stop's delayed release can tell that a start came after it.
+    private var sinkStarts: UInt64 = 0
+    /// Whether a `consumeNext` loop is running.
+    private var consuming = false
     private var lastSinkNs: UInt64 = 0
     private var droppedMismatched = 0
     private var sourceFormat = SourceFormat()
@@ -217,8 +221,10 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
 
     func sinkStarted() {
         queue.async {
-            guard !self.sinkRunning else { return }
+            self.sinkStarts &+= 1
             self.sinkRunning = true
+            guard !self.consuming else { return }
+            self.consuming = true
             self.consumeNext()
         }
     }
@@ -227,12 +233,26 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
     /// (`claimSink`) before CoreMediaIO delivers its own stop, so the stop only releases the
     /// sink once its holder no longer streams: a late stop from an old feeder leaves the new
     /// one feeding (issue #108, decision 0047). The check waits a moment, in case
-    /// CoreMediaIO updates its list of streaming clients after it calls `stopStream`.
+    /// CoreMediaIO updates its list of streaming clients after it calls `stopStream`, and
+    /// is dropped when a start comes first, as when the engine closes the sink and opens it
+    /// again to switch cameras.
     func sinkStopped() {
+        queue.async { self.releaseAfterStop(starts: self.sinkStarts, checks: 5) }
+    }
+
+    /// On `queue`: 100 ms after a stop, releases the sink unless it started again since or
+    /// its holder still streams. A holder still listed is checked again, up to `checks`
+    /// times, before the stop counts as another client's.
+    private func releaseAfterStop(starts: UInt64, checks: Int) {
         queue.asyncAfter(deadline: .now() + .milliseconds(100)) {
+            guard self.sinkStarts == starts else { return }
             if let holder = self.sinkClient,
                self.sinkStream.stream.streamingClients.contains(where: { $0.clientID == holder.clientID }) {
-                log.info("A sink stop that wasn't from \(holder.pid), which keeps feeding the camera")
+                if checks > 1 {
+                    self.releaseAfterStop(starts: starts, checks: checks - 1)
+                } else {
+                    log.info("A sink stop that wasn't from \(holder.pid), which keeps feeding the camera")
+                }
                 return
             }
             self.sinkRunning = false
@@ -241,9 +261,13 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
     }
 
     /// Pulls the next buffer from the sink. Runs whenever the sink is started, whether
-    /// or not any app is reading the source, so the feeder's queue always drains.
+    /// or not any app is reading the source, so the feeder's queue always drains. One loop
+    /// at a time (`consuming`).
     private func consumeNext() {
-        guard sinkRunning, let client = sinkClient else { return }
+        guard sinkRunning, let client = sinkClient else {
+            consuming = false
+            return
+        }
         sinkStream.stream.consumeSampleBuffer(from: client) { [weak self] sbuf, seq, _, _, error in
             guard let self else { return }
             self.queue.async {
@@ -438,8 +462,8 @@ func checkFeeder(_ client: CMIOExtensionClient) -> FeederCheck {
     case .other(let why):
         log.error("Refused sink client \(client.pid): \(why, privacy: .public)")
         return .refused
-    case .unavailable(let error):
-        log.error("Sink client \(client.pid): the kernel's record isn't available here (errno \(error)); checking its code instead")
+    case .unavailable(let why):
+        log.error("Sink client \(client.pid): the kernel's record isn't available here (\(why, privacy: .public)); checking its code instead")
     }
     let text = "identifier \"\(kFeederSigningID)\" and anchor apple generic"
         + " and certificate leaf[subject.OU] = \"\(team)\""
@@ -484,13 +508,16 @@ private let csDebugged: UInt32 = 0x1000_0000
 /// macOS when the program started (CS_VALIDATION_CATEGORY_DEVELOPMENT, _DEVELOPER_ID).
 private let teamCategories: Set<UInt32> = [3, 6]
 
+private let csCategoryInvalid: UInt32 = 0
+
 enum KernelCheck {
     /// rdmcd as this team signed it: valid, hardened, never debugged.
     case rdmcd
     /// Another program, or not as signed; why, without the team itself.
     case other(String)
-    /// The kernel didn't answer (the sandbox may forbid asking): errno.
-    case unavailable(Int32)
+    /// The kernel can't say: the sandbox forbids asking (EPERM, EACCES), or the kernel has
+    /// no category for the signature's certificate. Why.
+    case unavailable(String)
 }
 
 /// What the kernel knows of `pid`'s code signature: the flags of its running code, the
@@ -501,29 +528,42 @@ enum KernelCheck {
 func kernelCheck(_ pid: pid_t, team: String) -> KernelCheck {
     var flags: UInt32 = 0
     if csops(pid, csOpsStatus, &flags, MemoryLayout<UInt32>.size) != 0 {
-        return errno == ESRCH ? .other("it has exited") : .unavailable(errno)
+        return kernelRefusal(errno, "its status")
     }
-    var category: UInt32 = 0
-    if csops(pid, csOpsValidationCategory, &category, MemoryLayout<UInt32>.size) != 0 {
-        return .unavailable(errno)
-    }
-    let identity: String?
-    switch kernelString(pid, csOpsIdentity) {
-    case .success(let value): identity = value
-    case .failure(let error): return .unavailable(error.code)
-    }
-    let teamID: String?
-    switch kernelString(pid, csOpsTeamID) {
-    case .success(let value): teamID = value
-    case .failure(let error): return .unavailable(error.code)
-    }
+    // The flags first: the kernel gives the other answers only for valid code, and answers
+    // EINVAL otherwise, as for an unsigned program under Rosetta.
     if flags & csValid == 0 { return .other("its code isn't valid") }
     if flags & csDebugged != 0 { return .other("it has been debugged") }
     if flags & csRuntime == 0 { return .other("not hardened") }
-    if !teamCategories.contains(category) { return .other("certificate category \(category)") }
+    let teamID: String?
+    switch kernelString(pid, csOpsTeamID) {
+    case .success(let value): teamID = value
+    case .failure(let error): return kernelRefusal(error.code, "its team")
+    }
     if teamID != team { return .other(teamID == nil ? "no team" : "another team") }
-    if identity != kFeederSigningID { return .other("signed as \(identity ?? "nothing")") }
+    let identity: String?
+    switch kernelString(pid, csOpsIdentity) {
+    case .success(let value): identity = value
+    case .failure(let error): return kernelRefusal(error.code, "its identifier")  // ERANGE: too long for ours
+    }
+    if identity != kFeederSigningID { return .other("signed as \(String((identity ?? "nothing").prefix(64)))") }
+    var category: UInt32 = 0
+    if csops(pid, csOpsValidationCategory, &category, MemoryLayout<UInt32>.size) != 0 {
+        return kernelRefusal(errno, "its certificate")
+    }
+    if category == csCategoryInvalid { return .unavailable("the kernel has no category for its certificate") }
+    if !teamCategories.contains(category) { return .other("certificate category \(category)") }
     return .rdmcd
+}
+
+/// A failed csops call. Only the sandbox's denial means the extension can't know; any other
+/// error is the kernel's answer about the program, and refuses it.
+private func kernelRefusal(_ code: Int32, _ what: String) -> KernelCheck {
+    switch code {
+    case EPERM, EACCES: return .unavailable("errno \(code)")
+    case ESRCH: return .other("it has exited")
+    default: return .other("the kernel refused \(what) (errno \(code))")
+    }
 }
 
 struct KernelError: Error { let code: Int32 }

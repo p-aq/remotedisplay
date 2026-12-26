@@ -75,6 +75,8 @@ final class ServerController {
     /// One setting change at a time: each `rdmcd --set-…` reads the engine's whole option
     /// set and writes it back, so two at once could undo each other.
     @ObservationIgnored private let settingsQueue = DispatchQueue(label: "io.github.p-aq.rdmc.server.settings")
+    @ObservationIgnored private let microphoneQueue = DispatchQueue(label: "io.github.p-aq.rdmc.server.microphone-feeder")
+    @ObservationIgnored private var microphoneProbing = false
     @ObservationIgnored private var settingQueues: [String: DispatchQueue] = [:]
 
     /// The queue for one server app setting (on the main thread).
@@ -507,19 +509,32 @@ final class ServerController {
     }
 
     /// Asks Core Audio who plays into Remote Display Microphone's feeder, once it is installed,
-    /// and names the first program that isn't the engine.
+    /// and names the first program that isn't the engine. Off the main thread: a stuck
+    /// coreaudiod would hold up the app (decision 0047).
     private func refreshMicrophoneFeeder() {
-        var other: String?
-        if microphoneState == .installed {
-            let engine = enginePid()
-            if let pid = MicrophoneFeeder.pids().first(where: { $0 != engine }) {
-                other = Self.displayName(CameraFeeder.programName(pid)) ?? "pid \(pid)"
+        guard microphoneState == .installed else {
+            setOtherMicrophoneFeeder(nil)
+            return
+        }
+        guard !microphoneProbing else { return }
+        microphoneProbing = true
+        let engine = enginePid()
+        microphoneQueue.async { [weak self] in
+            let other = MicrophoneFeeder.pids().first(where: { $0 != engine }).map { pid in
+                Self.displayName(CameraFeeder.programName(pid)) ?? "pid \(pid)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.microphoneProbing = false
+                self.setOtherMicrophoneFeeder(other)
             }
         }
-        if other != otherMicrophoneFeeder {
-            NSLog("[remotedisplay] microphone feeder other than the engine: %@", other ?? "none")
-            otherMicrophoneFeeder = other
-        }
+    }
+
+    private func setOtherMicrophoneFeeder(_ other: String?) {
+        guard other != otherMicrophoneFeeder else { return }
+        NSLog("[remotedisplay] microphone feeder other than the engine: %@", other ?? "none")
+        otherMicrophoneFeeder = other
     }
 
     /// Local-network access is only meaningful while the engine is up (it does the

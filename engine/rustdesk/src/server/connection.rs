@@ -4929,6 +4929,11 @@ impl Connection<'_> {
         // hardware encoder never got to output a frame. Whatever asks, one refresh per
         // display every 1.5 s is plenty for a lost keyframe; the rest is dropped.
         {
+            // A display the host doesn't have has nothing to refresh, and the map is
+            // shared: made-up numbers would fill it for every session (decision 0047).
+            if display.is_some_and(|d| d >= Self::video_source_count(self.video_source())) {
+                return;
+            }
             let key = display.map(|d| d as i64).unwrap_or(-1);
             let mut last = REFRESH_LIMITER.lock().unwrap();
             let now = std::time::Instant::now();

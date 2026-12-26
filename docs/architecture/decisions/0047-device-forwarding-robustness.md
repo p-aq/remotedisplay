@@ -34,6 +34,11 @@
   - an earlier team-signed engine, started suspended so it ran none of its code: category 3,
     hardened, the team.
 
+  The kernel also answers with errors. For code that isn't valid, the identifier, team and
+  category calls fail with EINVAL. An unsigned x86_64 program under Rosetta has no flags at
+  all and gets EINVAL from all three. An identifier longer than the buffer gets ERANGE.
+  Only the sandbox's denial, EPERM or EACCES, means the extension can't know.
+
   What isn't known: whether the camera extension's sandbox lets it ask.
   `SecCodeCopyGuestWithAttributes` failed there with the same errors as reading the file,
   EPERM under `/Applications` and EACCES in a temp folder. So it was the file read that
@@ -91,24 +96,44 @@
 
      The server app has the same identifier and team, so it would pass too. It never feeds
      the camera.
-   - **Any other answer refuses the feeder.** The log says why (an ad hoc program: category
-     10; another team; another identifier), never with the team itself.
-   - **When the kernel won't answer** (an errno), the extension falls back to the old checks.
-     A feeder they can't verify is accepted as before, one at a time, and the server app
-     names a feeder that isn't the engine. CoreMediaIO naming another program still refuses
-     it, as before.
+   - **Any other answer refuses the feeder.** That includes an error from the kernel other
+     than the sandbox's: code that isn't valid (EINVAL), a program that has exited (ESRCH),
+     an identifier too long for ours (ERANGE). The flags come first, since the kernel gives
+     the rest only for valid code. The log says why (an ad hoc program: no team; another
+     team; another identifier), never with the team itself.
+   - **When the extension may not ask** (EPERM or EACCES), or the kernel has no category for
+     a valid, hardened program with the team and identifier (category 0), the extension
+     falls back to the old checks. A feeder they can't verify is accepted as before, one at
+     a time, and the server app names a feeder that isn't the engine. CoreMediaIO naming
+     another program still refuses it, as before.
+   - **The kernel names the program, not who runs it.** A copy of the team's `rdmcd`, started
+     by another account on the Mac, or by the same user with a `HOME` of its own, passes
+     like the owner's engine. It still needs a controller that logs in to it, with
+     forwarding allowed in its own settings. The server app still names it, since it isn't
+     the app's engine. The check is by pid, as CoreMediaIO gives no audit token, so it also
+     has the usual pid-reuse window between the check and the start.
    - The log shows which case happened (*Verified sink client N by the kernel's record*, or
      *the kernel's record isn't available here*). The round at the Macs reads it.
-2. **The late stop.** `sinkStopped()` waits 100 ms. Then it releases the sink only if its
-   holder is no longer among the stream's `streamingClients`. A stop from an old feeder
-   leaves the new one feeding. If CoreMediaIO doesn't list sink clients there, every stop
-   releases the sink, as before.
+2. **The late stop.** `sinkStopped()` waits 100 ms. Then it releases the sink only if no
+   start came since, and its holder is no longer among the stream's `streamingClients`.
+   - A holder still listed is checked again, up to five times 100 ms apart, in case the
+     list is late. After that the stop counts as another client's.
+   - A stop from an old feeder after the new one started leaves the new one feeding. So
+     does a stop followed by a start, as when the engine closes the sink and opens it again
+     to switch cameras.
+   - If CoreMediaIO doesn't list sink clients there, a stop that no start follows within
+     100 ms releases the sink, as before. A late stop from a dead feeder after its successor
+     started then still frees the successor, as before.
+   - One consume loop runs at a time.
 3. **The microphone** (`MicrophoneFeeder.swift`). Every 2 s, while the driver is installed,
    the app looks for a program other than the engine playing into the feeder. The menu says
    *Another program, NAME, is playing into Remote Display Microphone*. Setup's Microphone
    row adds *apps using it hear that program*. Nothing stops the program: the driver can't
-   tell who plays into it. Not seen: a program that plays through an aggregate device built
-   from the feeder, since Core Audio lists the aggregate as its device.
+   tell who plays into it. The query runs off the main thread.
+   - Not seen: a program that plays through an aggregate or multi-output device built from
+     the feeder, since Core Audio lists that device as its own.
+   - It's a look every 2 s at who is playing now, and none while the menu is open. A clip
+     shorter than that can play unnamed.
 4. **Bounds after login.**
    - A camera access unit over 4 MiB is refused before it is copied. Nothing shows until the
      next key frame, as when the decoder refuses one.
@@ -116,7 +141,8 @@
      longest frame (120 ms) is under 8 KB. The microphone queue then holds at most 50 × 16
      KiB, 800 KiB.
    - The refresh limiter drops entries older than its 1.5 s, and takes at most 32 display
-     numbers at once.
+     numbers at once. A refresh for a display number the host doesn't have is dropped
+     before the limiter, so made-up numbers can't fill the map, which every session shares.
    - Upstream's post-login message cap stays: the codec reads a message's length before its
      type, so a narrower cap for forward messages would mean parsing upstream's framing
      differently.
@@ -130,7 +156,9 @@
    - The microphone's thread still joins: it only decodes Opus, and the wait is the frames
      still queued.
 6. **The switch per frame.** Microphone frames check `rd-allow-device-forward` on every frame,
-   as camera frames do. The tick still ends the forward and tells the controller.
+   as camera frames do. The first one after the switch goes off ends the microphone feed,
+   and with it the audio still queued and buffered (up to about 100 ms). The tick tells
+   the controller.
    - Inherent: with the switch on, a logged-in controller's H.264 reaches VideoToolbox and
      its Opus reaches libopus. The fork checks sizes and formats before both. A bug in either
      decoder is Apple's or libopus's, and the switch, off by default, is the way to keep
@@ -150,9 +178,10 @@
 
 ## Consequences
 
-- If the kernel answers the extension, Remote Display Camera takes only the engine. A
-  program that starts first is refused, not just named. A test feeder such as the live
-  session's `sink_probe` is refused too, unless it is rdmcd as the team signed it.
+- If the kernel answers the extension, Remote Display Camera takes only the team's `rdmcd`.
+  Another program that starts first is refused, not just named. A test feeder such as the
+  live session's `sink_probe` is refused too. A copy of `rdmcd` that another account runs,
+  with a controller of its own, is named, not refused (above).
 - If it doesn't, nothing changes from 0033: one feeder at a time, and the app names one that
   isn't the engine.
 - A controller can't make the host copy more than 4 MiB per camera frame or queue more than
@@ -170,10 +199,14 @@
   - ending a camera forward returns while its decoder is stuck, and a new feed waits until
     it ends;
   - a unit over 4 MiB never reaches the decoder, and the next key frame does;
-  - no microphone frame reaches the device once the owner's switch is off, before the tick;
+  - no microphone frame reaches the device once the owner's switch is off, the feed ends
+    with that frame, and the tick tells the controller even if the switch is back on;
   - an Opus packet over 16 KiB isn't queued, and the real frames after it play.
 - **The kernel check, outside the sandbox,** on this Mac: the extension's own `kernelCheck`
-  in a test program (above).
+  in a test program. Refused: an ad hoc copy with our identifier, hardened ("no team"); an
+  unsigned x86_64 program under Rosetta ("its code isn't valid"); an ad hoc program with a
+  1,100-character identifier; a Developer ID app ("another team"); an exited pid. Accepted:
+  the earlier team-signed engine, started suspended, with its team and identifier.
 - **Core Audio's process objects** against the default output and `afplay` (above).
 - **Builds.** `swift build`, the camera extension with `swiftc`, and the server app, engine
   and driver with `release-mac.sh` (ad hoc, HOME on a scratch folder; the driver's cdhash
@@ -184,10 +217,13 @@
     the kernel's record*, or *the kernel's record isn't available here*;
   - `sink_probe` (`./p1 30`) holding the sink before the engine: refused in the first case;
     in the second, named by the app as before;
-  - a camera forward, stopped and started again quickly, then a connection closed during
-    one: the camera comes back, and the session ends at once;
+  - a camera forward, stopped and started again quickly, switched to another camera, then a
+    connection closed during one: the camera comes back each time, and the session ends at
+    once;
+  - on an Intel Mac, if one is in the round: the same log line, since only Apple silicon
+    was probed (category 0 falls back to 0033);
   - *Update…* for Remote Display Microphone, then a microphone forward;
   - the Phase 0 feeder, `rd-mic-feeder --option a` (`docs/tests/virtual-mic/harness/`,
     which opens the feeder by the same UID), playing during a session: the menu and Setup
     name it, and the warning goes when it stops;
-  - forwarding switched off during a microphone forward: silence at once.
+  - forwarding switched off during a microphone forward: silence within about 0.1 s.
