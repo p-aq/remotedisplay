@@ -208,12 +208,14 @@ elif other_engine; then
   # Another copy's engine would lose its settings and its socket.
   stays="an engine of another copy of the server runs"
 fi
-# The server's key goes with its Keychain item; if the shared settings stay, so would the mark
-# that two-factor login was on, and a server installed again would let no device in until it
-# was turned off (decision 0048).
+# The server's key goes with its Keychain item; if the shared settings stay for the controller,
+# so would the mark that two-factor login was on, and a server installed again would let no
+# device in until it was turned off (decision 0048). Not while another copy's engine runs: it
+# shares the item, and with the mark kept it fails closed rather than starting with it off.
 MARKER=""
 SHARED_SETTINGS="$SHARED_PREFS/RemoteDisplayMC2.toml"
-if [ "$SERVER" = 1 ] && [ -n "$stays" ] && grep -q "^rd-two-factor = " "$SHARED_SETTINGS" 2>/dev/null; then
+if [ "$SERVER" = 1 ] && [ -n "$stays" ] && ! other_engine \
+    && grep -q "^rd-two-factor = " "$SHARED_SETTINGS" 2>/dev/null; then
   MARKER="$SHARED_SETTINGS"
 fi
 for p in "${SHARED[@]}"; do
