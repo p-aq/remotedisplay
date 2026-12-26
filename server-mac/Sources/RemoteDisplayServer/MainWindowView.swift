@@ -22,6 +22,7 @@ struct MainWindowView: View {
             setupSection
             if c.serviceRunning { connectSection }
             sessionsSection
+            recentSection
             accessSection
             powersSection
             sessionEndSection
@@ -326,7 +327,7 @@ struct MainWindowView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(c.controllerName(session.address) ?? "Unnamed controller")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("\(session.address) · \(session.kindLabel) · since \(SessionNotifier.time(session.since))")
+                            Text("\(session.address) · \(session.kindLabel) · \(session.times)")
                                 .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -359,7 +360,24 @@ struct MainWindowView: View {
                 if !c.liveSessions.isEmpty { Text("\(c.liveSessions.count)").foregroundStyle(.secondary) }
             }
         } footer: {
-            Text("End closes one session; the controller can connect again with the password. If you don't know who it was, change the password too.")
+            Text("End closes one session; the controller can connect again with the password, and a TCP tunnel does so by itself at its next connection. If you don't know who it was, change the password too, or turn TCP tunnels off.")
+        }
+    }
+
+    /// The sessions that ended while this app ran (decision 0045): who was in while the owner
+    /// was away, after the notifications are gone.
+    @ViewBuilder private var recentSection: some View {
+        if !c.recentSessions.isEmpty {
+            Section("Recent sessions") {
+                ForEach(c.recentSessions, id: \.key) { session in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ServerController.displayName(session.name) ?? "Unnamed controller")
+                            .font(.system(size: 13))
+                        Text("\(session.address) · \(session.kindLabel) · \(session.times)")
+                            .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 

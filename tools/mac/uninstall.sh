@@ -17,7 +17,9 @@
 #
 # Only this user's things: its own home folder (as $HOME says), its own processes, and a
 # LaunchAgent only when the loaded one is this home's plist. The apps themselves are left for you
-# to move to the Trash; so are the privacy permissions, which only you can remove.
+# to move to the Trash; so are the privacy permissions, which only you can remove. The folders
+# both apps use go only when the other app isn't on this Mac: not at its path, nowhere Spotlight
+# knows of outside a Trash, not running, and without its own settings here.
 set -u
 
 SERVER=0 CONTROLLER=0 DRY=0 YES=0 SUDO=1 FROM_APP=0
@@ -33,7 +35,7 @@ while [ $# -gt 0 ]; do
     --from-app) FROM_APP=1 YES=1 SUDO=0 ;;
     --app) shift; APP="${1:?--app needs a path}" ;;
     --controller-app) shift; CAPP="${1:?--controller-app needs a path}" ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "uninstall.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -46,6 +48,7 @@ SERVER_LABEL=io.github.p-aq.rdmc.server
 HEADLESS_LABEL=io.github.p-aq.rdmc.engine
 SERVER_DEFAULTS=io.github.p-aq.rdmc.server
 CLIENT_ID=io.github.p-aq.rdmc.client
+CLIENT_EXE=RemoteDisplayMC
 DRIVER=/Library/Audio/Plug-Ins/HAL/RemoteDisplayMicrophone.driver
 DRIVER_ID=io.github.p-aq.rdmc.server.mic
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
@@ -86,7 +89,40 @@ keychain_item() { # $1 service, $2 account
   return 0
 }
 
-other_installed() { [ -d "$1" ]; }
+# The first copy of the app with bundle id $1 that Spotlight knows of, outside a Trash.
+found_app() {
+  local p
+  while IFS= read -r p; do
+    case "$p" in "$HOME/.Trash/"*|/.Trashes/*|/Volumes/*/.Trashes/*) continue ;; esac
+    [ -d "$p" ] && { printf '%s\n' "$p"; return 0; }
+  done < <(mdfind "kMDItemCFBundleIdentifier == '$1'" 2>/dev/null)
+  return 1
+}
+
+# Why the server stays on this Mac, if it does: printed, for "left for you".
+server_stays() {
+  local found
+  [ -d "$APP" ] && { echo "it is at $APP"; return 0; }
+  found="$(found_app "$SERVER_DEFAULTS")" && { echo "it is at $found"; return 0; }
+  running "/Contents/MacOS/(RemoteDisplayServer|rdmcd)( |$)" && { echo "it is running"; return 0; }
+  [ -e "$HOME/.local/share/rdmc/rustdesk" ] && { echo "its headless engine is in ~/.local/share/rdmc"; return 0; }
+  for f in "Preferences/$SERVER_DEFAULTS.plist" "LaunchAgents/$SERVER_LABEL.plist" "LaunchAgents/$HEADLESS_LABEL.plist"; do
+    [ -e "$HOME/Library/$f" ] && { echo "its ~/Library/$f is still here"; return 0; }
+  done
+  return 1
+}
+
+# The same for the controller.
+controller_stays() {
+  local found
+  [ -d "$CAPP" ] && { echo "it is at $CAPP"; return 0; }
+  found="$(found_app "$CLIENT_ID")" && { echo "it is at $found"; return 0; }
+  running "/Contents/MacOS/$CLIENT_EXE( |$)" && { echo "it is running"; return 0; }
+  for f in "Preferences/$CLIENT_ID.plist" "Application Support/$CLIENT_ID"; do
+    [ -e "$HOME/Library/$f" ] && { echo "its ~/Library/$f is still here"; return 0; }
+  done
+  return 1
+}
 
 # Whether an engine of this user runs that this run doesn't stop: another copy of the server.
 other_engine() {
@@ -104,9 +140,9 @@ other_engine() {
 # ---- what there is ----
 if [ "$SERVER" = 1 ]; then
   ENGINE_RE="^$(regex_quote "$APP/Contents/MacOS/rdmcd")( |$)"
-  APP_RE="^$(regex_quote "$APP/Contents/MacOS/RemoteDisplayServer")( |$)"
   HEADLESS_RE="^$(regex_quote "$HOME/.local/share/rdmc/rustdesk")( |$)"
-  if [ "$FROM_APP" = 0 ] && running "$APP_RE"; then
+  # Any copy, wherever it is: a running app would set its service up again.
+  if [ "$FROM_APP" = 0 ] && running "/Contents/MacOS/RemoteDisplayServer( |$)"; then
     echo "Remote Display MC Server is running: quit it first (menu bar icon, Quit), or use its Uninstall." >&2
     exit 1
   fi
@@ -115,6 +151,10 @@ if [ "$SERVER" = 1 ]; then
   agent "$SERVER_LABEL" "$HOME/Library/LaunchAgents/$SERVER_LABEL.plist"
   agent "$HEADLESS_LABEL" "$HOME/Library/LaunchAgents/$HEADLESS_LABEL.plist"
   add_path "$HOME/Library/Logs/RemoteDisplayMCServer"
+  for d in "Caches/$SERVER_DEFAULTS" "Saved Application State/$SERVER_DEFAULTS.savedState" \
+           "HTTPStorages/$SERVER_DEFAULTS" "HTTPStorages/$SERVER_DEFAULTS.binarycookies"; do
+    add_path "$HOME/Library/$d"
+  done
   for f in rdmc-perms.json rdmc-forwarding.json rdmc-sessions.json; do
     add_path "$HOME/Library/Application Support/$f"
     add_path "$HOME/Library/Application Support/$f.tmp"
@@ -139,8 +179,7 @@ if [ "$SERVER" = 1 ]; then
   [ -d "$APP" ] && LEFT+=("the app itself: move $APP to the Trash")
 fi
 if [ "$CONTROLLER" = 1 ]; then
-  CAPP_RE="^$(regex_quote "$CAPP/Contents/MacOS/")"
-  if running "$CAPP_RE"; then
+  if running "/Contents/MacOS/$CLIENT_EXE( |$)"; then
     echo "Remote Display MC (the controller) is running: quit it first." >&2
     exit 1
   fi
@@ -153,26 +192,31 @@ if [ "$CONTROLLER" = 1 ]; then
   LEFT+=("Local Network and any other privacy entries for Remote Display MC: System Settings > Privacy & Security")
   [ -d "$CAPP" ] && LEFT+=("the app itself: move $CAPP to the Trash")
 fi
-# What both apps' engines share: the RemoteDisplayMC settings and logs, the IPC folders. Gone
-# only once neither app stays.
-server_stays=0; controller_stays=0
-[ "$SERVER" = 0 ] && other_installed "$APP" && server_stays=1
-[ "$CONTROLLER" = 0 ] && other_installed "$CAPP" && controller_stays=1
-if [ "$server_stays$controller_stays" = "00" ]; then
-  add_path "$SHARED_PREFS"
-  add_path "$SHARED_LOGS"
-  # The IPC folders, when no engine of this user runs but the ones this run stops (another
-  # copy's would lose its socket).
-  if other_engine; then
-    LEFT+=("an engine of another copy of the server runs: its IPC folders are left")
-  else
-    [ -n "$USER_TEMP" ] && add_path "${USER_TEMP%/}/RemoteDisplayMC"
-    add_path "/tmp/RemoteDisplayMC-$UID_NUM"
-  fi
-else
-  other=$([ "$server_stays" = 1 ] && echo "Remote Display MC Server" || echo "Remote Display MC")
-  [ -e "$SHARED_PREFS" ] && LEFT+=("$SHARED_PREFS and $SHARED_LOGS: shared with $other, which stays installed")
+# What both apps' engines share: the RemoteDisplayMC settings (the host's key and the
+# controller's pinned host keys among them) and logs, and the IPC folders. Gone only once
+# neither app stays; when in doubt, they stay.
+SERVICE_IPC=/tmp/RemoteDisplayMC-service
+SHARED=("$SHARED_PREFS" "$SHARED_LOGS" "/tmp/RemoteDisplayMC-$UID_NUM" "$SERVICE_IPC")
+[ -n "$USER_TEMP" ] && SHARED+=("${USER_TEMP%/}/RemoteDisplayMC")
+stays=""
+if [ "$SERVER" = 0 ] && why="$(server_stays)"; then
+  stays="Remote Display MC Server stays: $why"
+elif [ "$CONTROLLER" = 0 ] && why="$(controller_stays)"; then
+  stays="Remote Display MC stays: $why"
+elif other_engine; then
+  # Another copy's engine would lose its settings and its socket.
+  stays="an engine of another copy of the server runs"
 fi
+for p in "${SHARED[@]}"; do
+  [ -e "$p" ] || [ -L "$p" ] || continue
+  if [ -n "$stays" ]; then
+    LEFT+=("$p: used by both apps, and $stays")
+  elif [ "$p" = "$SERVICE_IPC" ] && [ "$(stat -f %u "$p")" != "$UID_NUM" ]; then
+    LEFT+=("$p belongs to $(stat -f %Su "$p"), not to you: left alone")
+  else
+    REMOVE+=("$p")
+  fi
+done
 
 # ---- the list ----
 verb=$([ "$DRY" = 1 ] && echo "would" || echo "will")

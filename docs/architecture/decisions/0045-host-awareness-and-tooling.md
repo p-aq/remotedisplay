@@ -35,24 +35,37 @@ throttled the *direct access from* line.
 
 ## Decision
 
-1. **Sessions** (session-powers-3). The engine's `rdmc-sessions.json` entry per logged-in
-   session becomes `{"id", "name", "kind", "since"}` under its address; *kind* is `control`,
-   `view` (a screen session without the keyboard), `file-transfer`, `terminal`, `port-forward`
-   or `view-camera`. Each entry holds the connection's channel from the connection manager, so
-   `rdmcd --close-session <id>` (the main IPC socket, with decision 0044's peer check; fork
-   message `rdmc-close-session`) sends it `Data::Close`, exactly what RustDesk's own Disconnect
-   sends: the controller is told and doesn't retry. Ending a session takes access away, so it
-   needs no owner check. The app:
+1. **Sessions** (session-powers-3). The engine's `rdmc-sessions.json` becomes
+   `{"sessions": [...], "ended": [...]}`: each logged-in session as `{"id", "address", "name",
+   "kind", "since"}`, and the last 20 that ended with their `ended` time too; *kind* is
+   `control`, `view` (a screen session without the keyboard), `file-transfer`, `terminal`,
+   `port-forward` or `view-camera`. The status loop writes it every 2 s and also at once when a
+   session logs in or ends (a condition variable instead of its sleep), so a session shorter
+   than the app's 2 s poll still reaches the app. Each live entry holds the connection's channel
+   from the connection manager, so `rdmcd --close-session <id> <since>` (the main IPC socket,
+   with decision 0044's peer check; fork message `rdmc-close-session`) sends it `Data::Close`,
+   exactly what RustDesk's own Disconnect sends: the controller is told and doesn't retry. The
+   login time must match too: ids start over with each engine, so an id read before a restart
+   could name a newer session (`<id>` alone, by hand, still works). Ending a session takes
+   access away, so it needs no owner check. The app:
    - posts a notification for each new logged-in session (who, from which address, what kind),
      asking macOS for permission once, the first time the service is wanted (at launch with
      the service on, or when it is turned on): the owner is setting it up then, rather than
-     when someone connects. If the owner says no, nothing else changes: the window and the
-     icon still show every session, and the window says notifications are off, with a button
-     to their settings;
+     when someone connects. When the session ends, the same notification (same identifier, no
+     sound) becomes "<name> was connected" with its times, and stays in Notification Center for
+     an owner who was away. A session that started and ended between two reads gets one with a
+     sound; more than three such at once (a tunnel opens a session per connection) get one
+     for all. The app reads macOS's setting every 10 s, so the window's "notifications are off"
+     line follows System Settings; until macOS has answered, nothing is marked as told. It
+     reads and notifies while its menu is open too (only the window's state waits). If the
+     owner says no, nothing else changes: the window and the icon still show every session,
+     and the window says notifications are off, with a button to their settings;
    - adds a person to the menu bar icon while any session is logged in;
    - lists each session with name, address, kind, since when and *End*; peers that are
      connected but not logged in show as *at the password*. The footer says that *End* doesn't
-     change the password;
+     change the password, and that a TCP tunnel reconnects by itself at its next connection
+     (End is for one session, not for keeping someone out); *Recent sessions* lists the last 20
+     that ended while the app ran;
    - turns *Open at Login* on the first time the service is turned on, once (`openAtLoginOffered`),
      and says in the window, while the service is on and the app doesn't open at login, that
      after a restart nothing shows that the Mac accepts connections. An owner who turns it off
@@ -63,10 +76,14 @@ throttled the *direct access from* line.
    `--from-app`), bundled in the app's Resources. Only this user's things: processes matched by
    the bundle's exact `rdmcd` path and `-U`, a LaunchAgent unloaded only when the loaded job's
    plist is this home's, the Keychain items deleted from `$HOME/Library/Keychains/login.keychain-db`
-   by name (no prompt), settings removed through `defaults` only for the real home. The
+   by name (no prompt), settings removed through `defaults` only for the real home, and the
+   server app's caches, URL storage and saved state. It refuses while an app it removes is
+   running from any path (a running server app would set its service up again). The
    `RemoteDisplayMC` settings and logs folders and the IPC folders, which both apps' engines
-   share, go only when neither app stays, and the IPC folders only when no other engine of this
-   user runs. The audio driver goes only if its bundle identifier is ours, with `sudo` (the
+   share (the host's key and the controller's pinned host keys among them), go only when the
+   other app isn't on this Mac: not at its path, nowhere Spotlight knows of outside a Trash, not
+   running, without its own defaults, LaunchAgent or headless engine in this home; and not
+   while another copy's engine runs. When in doubt they stay, and the list says why. The audio driver goes only if its bundle identifier is ours, with `sudo` (the
    owner types the password). The camera extension, the login item and the privacy entries
    can't be removed by a script: it says so, and how. The app's *Uninstall…* (menu bar and
    About) shows the dry run, removes camera and microphone first (macOS's administrator prompt),
@@ -78,10 +95,11 @@ throttled the *direct access from* line.
 3. **Logs** (local-privilege-11, caffeinate/log churn). On macOS the engine logs at info, a new
    file each day or at 4 MB, at most 10 per folder (`RUST_LOG` still overrides). The reports the
    app polls (`--host-options`, `--host-key-fingerprint`, `--check-perms`, `--version`) write no
-   log file. The running engine looks at its stderr every 30 minutes (and at start): when it is
-   a `.log` file past 2 MiB, it is kept as `<name>.1` and a new 0600 file goes on in its place
-   (`F_GETPATH`, `dup2`), for stdout too when it is the same file; the app does the same for its
-   `app.log` past 1 MiB at launch. Checked for secrets: D's refusal lines name the message kind
+   log file. A connection that never logs in logs its end at debug, not info: anyone who can
+   reach the port can make one. The running engine looks at its stderr every 30 minutes (and
+   at start): when it is a `.log` file past 2 MiB, it is kept as `<name>.1` and a new 0600 file
+   goes on in its place (`F_GETPATH`, `dup2`), for stdout too when it is the same file; the app
+   does the same for its `app.log` past 1 MiB, at launch and before each line. Checked for secrets: D's refusal lines name the message kind
    only, B's handshake logs no key material, the password and its hash are never logged.
    Pre-login connections: `caffeinate` runs only after login (0042); measured below.
 4. **#111 and local-privilege-12, -7.** `install-host.sh` asks for the password on the terminal
@@ -91,8 +109,9 @@ throttled the *direct access from* line.
    `plutil`. The app writes its plist with `PropertyListSerialization`, kills only this user's
    processes running this bundle's `rdmcd` (`pkill -U <uid> -f ^<escaped path>…`), finds its
    engine the same way, and shows its window only for a show-window notification whose object
-   is its own bundle path, which the engine now sends. The status files are created 0600 and
-   renamed into place. The duplicate `NSBonjourServices` is gone. The rdmc:// password item is
+   is its own bundle path, which the engine now sends. Each status file is written to a temp
+   file made anew (whatever was at its path removed first, `O_NOFOLLOW`, 0600) and renamed into
+   place. After the app's *Uninstall* its timers read and write nothing. The duplicate `NSBonjourServices` is gone. The rdmc:// password item is
    package F's; `cargo audit` ran in package C (decision 0043), CI is package H.
 5. **Build tooling** (supply-chain-9, session-powers-5). `ENGINE_BIN` defaults to this
    repository's `engine/rustdesk/target/release/rustdesk`. `unlock-signing-keychain.sh` pipes the
@@ -122,8 +141,9 @@ throttled the *direct access from* line.
 
 ## Consequences
 
-- The owner sees every login as it happens, and can end one session without restarting the
-  engine. A session that only reaches the password page is visible too, but not announced.
+- The owner sees every login as it happens, and what came and went while away, and can end one
+  session without restarting the engine. A session that only reaches the password page is
+  visible too, but not announced.
 - The status file's format changed; the app and the engine ship together, so no version reads
   the other's.
 - Logs keep less history: at most about 40 MB per folder instead of 1.4 GB, and no debug
@@ -136,8 +156,10 @@ throttled the *direct access from* line.
     or replace a whole ad hoc bundle before it is opened (it then has none of the old grants).
   - The notification depends on macOS's permission and Focus; with them off, only the window
     and the icon tell.
-  - Ending a session doesn't change the password; a controller that has it can come back. The
-    window says so.
+  - Ending a session doesn't change the password; a controller that has it can come back, and
+    a TCP tunnel does so by itself at its next connection. The window says so.
+  - The engine keeps 20 ended sessions; more than 20 ending within one read of the app (2 s)
+    show as the 20 latest.
   - The uninstaller can't remove privacy entries, the login item of an app that is gone, or the
     camera extension without the app; it says what is left.
   - The headless `install-host.sh` copies the engine to `~/.local/share/rdmc`, a folder the
@@ -148,18 +170,33 @@ throttled the *direct access from* line.
 Run on a development Mac, every home folder a scratch one (2026-12-25):
 
 - Engine unit tests (`cargo test --lib`, hwcodec and screencapturekit): all pass, the new
-  `session_names` and `log_files` tests among them. `cargo check` passes without
+  `session_names` (the file's two lists, the 20-entry cap, a login waking the status loop,
+  *End* by id and login time) and `log_files` tests among them. `cargo check` passes without
   screencapturekit too. `swift build -c release` passes, and both apps build ad hoc with
   `release-mac.sh`, their build-path checks clean.
 - The built app's `rdmcd --server` with a scratch keychain, against a temporary live test
   (a real handshake and login, removed afterwards): a file transfer and a TCP tunnel, listed in
   `rdmc-sessions.json` (mode 0600) as `file-transfer` and `port-forward` with their names;
-  `--close-session <id>` ended the file transfer only (the tunnel stayed listed); an unknown id,
-  a non-number, no id and an engine that is off each give their own message. The other status
+  `--close-session <id> <since>` ended the file transfer only (the tunnel stayed listed), and
+  refused the same id with another login time; an unknown id, a non-number, no id and an engine
+  that is off each give their own message. A file-transfer session closed right after its login
+  was in the file 0.2 ms after the login and among the ended ones 23 ms after the close. A link
+  put at the temp path was replaced by a plain 0600 file, its target untouched. The other status
   files are 0600. An `engine.log` over 2 MiB became `engine.log.1` at start. Forty connections
-  that never logged in wrote no log line and started no `caffeinate`. The polled reports
-  (`--host-options`, `--version`, `--check-perms`, `--host-key-fingerprint`) made no log folder;
-  the server log has no debug lines and no password.
+  that never reached the handshake started no `caffeinate` and wrote no line; five that
+  completed the host handshake and stopped at the password wrote none either (only the
+  once-a-minute *direct access from*). The polled reports (`--host-options`, `--version`,
+  `--check-perms`, `--host-key-fingerprint`) made no log folder; the server log has no debug
+  lines and no password.
+- The server app's session logic in a scratch harness compiled from its sources: the file's
+  parsing (partial entries dropped, an old-format file read as no read), and `SessionTracker`
+  read by read (a session that came and went, an end with the engine's time, an engine restart
+  that reuses an id, the service turned off, a burst of tunnel sessions, sessions that ended
+  before the app started), besides the escaped engine pattern, the plist and `app.log` rotation.
+- `make install-test` (docs/tests/virtual-mic/harness): every install pinned by its
+  per-architecture hashes as the Makefile pins them; a driver signed again after the build and
+  another build's pin are refused, a pin among others passes, and no pin gives no requirement.
+  The pin also reads, and is dropped after Info.plist changes, when the app runs under Rosetta.
 - `uninstall.sh` on a scratch home with seeded files, a scratch keychain and stand-in processes,
   its real runs inside a `sandbox-exec` profile that denies writes to the real home's Library,
   `/Library` and `/tmp/RemoteDisplayMC-<uid>`: the dry run changes nothing; a running app is
@@ -167,7 +204,11 @@ Run on a development Mac, every home folder a scratch one (2026-12-25):
   near-miss path), keeps another app's Keychain item and files, and reports the denied folder
   as "NOT removed" with exit status 1; `--server` alone keeps the shared folders while the
   controller stays; the IPC folders stay while another copy's engine runs; "no" at the prompt
-  removes nothing.
+  removes nothing. After the review, with Spotlight stubbed: the shared folders stay while the
+  other app is found outside its default path (but not only in a Trash), runs from elsewhere,
+  or has its own settings or headless engine in the home, and go when nothing of it is left; a
+  server app or controller running from another path is refused; the server app's caches, URL
+  storage and saved state are removed.
 - `install-host.sh` on a scratch home with `launchctl` replaced by a stub that starts the engine
   as a plain process: the LaunchAgent's arguments (this found a `plutil -replace` on an array
   index that inserts instead of replacing, fixed and checked by the script now), mode 700, the

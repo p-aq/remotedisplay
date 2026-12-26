@@ -34,16 +34,23 @@ all the configuration and status:
   an installed Camera or Microphone says to turn sharing on, with *Turn On*, and isn't ticked.
 - **Connect from another device**: LAN and Tailscale `ip:port` with copy.
 - **Active sessions** (decision 0045): each logged-in session from `rdmc-sessions.json`, which
-  the engine rewrites every 2 s: the controller's name, its address, what the session can do
-  (screen control, screen view only, file transfer, terminal, TCP tunnel, camera view), since
-  when, and *End* (`rdmcd --close-session <id>`: the engine closes that session as RustDesk's
-  own Disconnect does, so the controller doesn't reconnect by itself; it can connect again
-  with the password). A peer that is connected (lsof on the engine, port 21118) but hasn't
-  logged in shows its address and *at the password*. *Disconnect all* restarts the engine.
-  When a controller logs in the app posts a notification (who, from where, what kind); macOS
-  asks whether to allow them the first time the service is wanted, and with notifications off
-  the window and the menu bar icon still show every session. While a session is open the
-  menu bar icon has a person beside it.
+  the engine rewrites every 2 s and as soon as a session starts or ends: the controller's
+  name, its address, what the session can do (screen control, screen view only, file
+  transfer, terminal, TCP tunnel, camera view), since when, and *End* (`rdmcd --close-session
+  <id> <since>`: the engine closes that session, if it is still the one that logged in then,
+  as RustDesk's own Disconnect does, so the controller doesn't reconnect by itself; it can
+  connect again with the password, and a TCP tunnel does so at its next connection). A peer
+  that is connected (lsof on the engine, port 21118) but hasn't logged in shows its address
+  and *at the password*. *Disconnect all* restarts the engine. When a controller logs in the
+  app posts a notification (who, from where, what kind); when the session ends, the same
+  notification says *was connected* with its times, and stays in Notification Center. A
+  session that came and went between two reads gets one too (a burst of more than three, as
+  a tunnel makes, gets one for all). macOS asks whether to allow them the first time the
+  service is wanted; with notifications off the window and the menu bar icon still show every
+  session, and the window says they are off (the app reads the setting every 10 s). While a
+  session is open the menu bar icon has a person beside it.
+- **Recent sessions** (decision 0045): the last 20 sessions that ended while the app ran (the
+  engine's file keeps its last 20), with their times.
 - **Who can connect** (decision 0042): *Permanent password* (Set…/Change…, see the password
   sheet below); *Tailscale only* (off by default: writes the IP whitelist as Tailscale's
   address ranges, 100.64.0.0/10 and fd7a:115c:a1e0::/48, so connections from any other address
@@ -292,17 +299,20 @@ will remove, then (decision 0045): removes Remote Display Camera and Microphone 
 (macOS asks for an administrator for the microphone), turns the service off, removes the
 login item, and runs the bundled `uninstall.sh --server`, which stops this bundle's engine,
 unloads and deletes the LaunchAgent, deletes the logs, the status files, the per-user IPC
-folder, the `RemoteDisplayMC` settings folder (unless the controller app stays installed: they
-share it) and the login Keychain item *Remote Display MC Server*. It ends with what is left for
+folder, the app's caches and saved state, the `RemoteDisplayMC` settings and logs folders and
+the login Keychain item *Remote Display MC Server*. The `RemoteDisplayMC` folders are shared
+with the controller, which keeps its pinned host keys there: they stay, and the list says why,
+while the controller is anywhere on this Mac (at its path, wherever Spotlight finds it outside
+a Trash, running, or with its own settings still in your Library). It ends with what is left for
 you: the Screen Recording, Accessibility and Local Network entries in System Settings, which
 outlast the app (a button opens them), and the app itself, which it moves to the Trash if you
 leave that ticked.
 
 Without the app, from a terminal: `tools/mac/uninstall.sh` (both apps), `--server` or
 `--controller` for one, `--dry-run` to list without changing anything, `--no-sudo` to leave
-the microphone driver, which otherwise needs `sudo` (you type the password). It touches only
-this user's processes and home folder, and unloads a LaunchAgent only when the loaded one is
-this home's plist.
+the microphone driver, which otherwise needs `sudo` (you type the password). It refuses while
+either app it removes is running, wherever it is. It touches only this user's processes and
+home folder, and unloads a LaunchAgent only when the loaded one is this home's plist.
 
 ## Logs
 
@@ -313,8 +323,9 @@ passwords or the stored hash. The reports the app asks for every few seconds
 (`--host-options`, `--host-key-fingerprint`, `--check-perms`, `--version`) write none.
 `~/Library/Logs/RemoteDisplayMCServer/engine.log` is what launchd catches from the engine's
 output; the engine moves it to `engine.log.1` past 2 MB (at start and every 30 minutes), and
-the app does the same with its own `app.log` past 1 MB at launch. Before sending a log with a
-bug report, remove the addresses you don't want to share.
+the app does the same with its own `app.log` past 1 MB, at launch and as it writes. Before
+sending a log with a bug report, remove the addresses you don't want to share. A connection
+that never logs in leaves no line at info level.
 
 ## Signing
 

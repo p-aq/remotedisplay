@@ -55,10 +55,11 @@ themselves are the Mac's business (add virtual ones with
 - **No accounts, no cloud, no IDs.** Direct, encrypted connection over your LAN or VPN
   (Tailscale works well), with a password you set. With no server to vouch for the Mac, the
   client remembers its key the first time, once you have compared it with the one the server
-  shows, and refuses a changed one. Sessions never leave your network. The one thing that
-  does: the server app asks GitHub for the latest release at launch and every 6 hours, which
-  shows GitHub this network's internet address and the app's version (an off switch in its
-  window; decision 0045).
+  shows, and refuses a changed one. Sessions never leave your network. What does: each app
+  asks GitHub for the latest release, which shows GitHub this network's internet address and
+  the app's version. The server app asks at launch and every 6 hours, with an off switch in
+  its window (decision 0045); the controllers ask once each time they start, with no switch
+  yet.
 - **You see who is connected.** When a controller logs in, the Mac shows a notification
   (who, from which address, and whether it is screen control, view only, terminal, file
   transfer or a tunnel), the menu bar icon gets a person while a session is open, and the

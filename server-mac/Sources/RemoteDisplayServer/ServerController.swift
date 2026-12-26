@@ -37,9 +37,14 @@ final class ServerController {
     /// with the id `rdmcd --close-session` ends it by (decision 0045). Empty when the service is
     /// off.
     var liveSessions: [LiveSession] = []
+    /// The sessions that ended while this app ran, newest first, at most 20: the engine lists
+    /// its last ones, and the app keeps them when the engine stops (decision 0045).
+    var recentSessions: [LiveSession] = []
     /// A notification for each new logged-in session (decision 0045); the window and the menu
     /// bar icon show the sessions whether or not the owner allows notifications.
     @ObservationIgnored let notifier = SessionNotifier()
+    /// What started and ended from one read of the engine's file to the next (decision 0045).
+    @ObservationIgnored private var tracker = SessionTracker()
     /// The owner turned notifications off for this app (System Settings), or said no.
     var notificationsDenied = false
     /// Whether a permanent password is set, from the engine's report (`rd-password-set`): the
@@ -199,16 +204,21 @@ final class ServerController {
     /// The name of the controller at `peer`, on one line; nil until it logs in, or when the
     /// engine doesn't write the sessions file.
     func controllerName(_ peer: String) -> String? {
-        // The controller chose it: no control or format characters (a right-to-left override
-        // would reorder the menu's line, zero-width ones would show nothing), except the
-        // joiner inside emoji; whitespace becomes single spaces.
-        let visible = sessionNames[peer]?.unicodeScalars.filter {
+        sessionNames[peer].flatMap(Self.displayName)
+    }
+
+    /// A name the controller chose, as this app shows it: no control or format characters (a
+    /// right-to-left override would reorder the menu's line, zero-width ones would show
+    /// nothing), except the joiner inside emoji; whitespace becomes single spaces. nil when
+    /// nothing visible is left.
+    static func displayName(_ raw: String) -> String? {
+        let visible = raw.unicodeScalars.filter {
             $0.properties.isWhitespace || $0 == "\u{200D}"
                 || ![.control, .format].contains($0.properties.generalCategory)
         }
-        let name = visible.map { String(String.UnicodeScalarView($0)) }?
+        let name = String(String.UnicodeScalarView(visible))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return name?.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) == true ? name : nil
+        return name.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) ? name : nil
     }
 
     /// The menu's line for the sessions: who is connected, plus the number of sessions when
@@ -301,6 +311,8 @@ final class ServerController {
         NSLog("[remotedisplay] own team: %@", DriverInstallCommand.ownTeam ?? "none (ad hoc)")
         // And, in an ad hoc build, the driver this build ships (decision 0045).
         NSLog("[remotedisplay] driver pin: %@", DriverInstallCommand.adHocDriverPin.map { $0.joined(separator: " ") } ?? "none")
+        notifier.name = { Self.displayName($0.name) }
+        notifier.appStart = tracker.appStart
         notifier.onDenied = { [weak self] denied in
             self?.whenMenuClosed {
                 guard let self, self.notificationsDenied != denied else { return }
@@ -391,9 +403,15 @@ final class ServerController {
     }
 
     func refresh() {
+        // Uninstalled: nothing is read or written again (decision 0045); `--host-options` would
+        // make the engine's settings file anew.
+        guard !uninstalled else { return }
         // Nothing changes while the menu-bar menu is open (see menuOpenSince); the next
-        // tick, 2 s later, catches up.
-        if menuOpen { return }
+        // tick, 2 s later, catches up. Only the notifications go on: they change nothing here.
+        if menuOpen {
+            if serviceRunning, let list = readSessionList() { track(list) }
+            return
+        }
         // Use pgrep (passive) to detect the engine. Do NOT probe the port with a
         // real connect(): on macOS every accepted connection spawns `caffeinate`,
         // so a 2s connect-probe kept the Mac awake forever and churned the engine's
@@ -443,10 +461,12 @@ final class ServerController {
         readHostOptionsIfDue()
         sessions = serviceRunning ? readSessions() : []
         // Like the forwarding file: a file left behind by a stopped engine names no one.
-        let live = serviceRunning ? readLiveSessions() : []
+        let list = serviceRunning ? readSessionList() : nil
+        let live = list?.live ?? []
         if live != liveSessions { liveSessions = live }
         sessionNames = Dictionary(live.map { ($0.address, $0.name) }, uniquingKeysWith: { first, _ in first })
-        notifier.update(live, name: { [weak self] in self?.controllerName($0.address) })
+        // Only from a read that worked: a failed one doesn't end the open sessions.
+        if let list { track(list) }
         cameraExtension.refresh()
         microphoneDriver.refresh()
         refreshCameraFeeder()
@@ -519,10 +539,12 @@ final class ServerController {
         return obj
     }
 
-    /// Who is logged in: {"192.168.1.245:37911": {"id": 3, "name": "<controller>", "kind":
-    /// "control", "since": 1766650000}}, keyed as `peerAddress` writes lsof's peers.
-    private func readLiveSessions() -> [LiveSession] {
-        guard let data = FileManager.default.contents(atPath: sessionsPath) else { return [] }
+    /// Who is logged in, and the last sessions that ended: {"sessions": [{"id": 3, "address":
+    /// "192.168.1.245:37911", "name": "<controller>", "kind": "control", "since": 1766650000}],
+    /// "ended": [{…, "ended": 1766650100}]}, addresses as `peerAddress` writes lsof's peers.
+    /// nil when there is no file or it can't be read.
+    private func readSessionList() -> (live: [LiveSession], ended: [LiveSession])? {
+        guard let data = FileManager.default.contents(atPath: sessionsPath) else { return nil }
         return LiveSession.parse(data)
     }
 
@@ -533,7 +555,8 @@ final class ServerController {
     }
 
     /// Ends one session (decision 0045): the engine closes it as RustDesk's own Disconnect
-    /// would. The controller can connect again with the password.
+    /// would, if that session is still the one with this id (its login time goes too). The
+    /// controller can connect again with the password.
     func endSession(_ session: LiveSession) {
         if let problem = engineProblem {
             lastError = problem
@@ -541,7 +564,8 @@ final class ServerController {
         }
         let path = enginePath
         settingsQueue.async {
-            let r = Self.runProcess(path, ["--close-session", String(session.id)], timeout: 10, mergeStderr: true)
+            let since = String(Int(session.since.timeIntervalSince1970))
+            let r = Self.runProcess(path, ["--close-session", String(session.id), since], timeout: 10, mergeStderr: true)
             DispatchQueue.main.async {
                 if r.output.contains("Done!") {
                     self.lastError = nil
@@ -632,6 +656,7 @@ final class ServerController {
     /// Every 30 s, and as soon as the engine's configuration file changes: the engine
     /// rewrites it whenever a setting changes, whoever changed it.
     private func readHostOptionsIfDue(force: Bool = false) {
+        guard !uninstalled else { return }
         guard engineProblem == nil, !hostOptionsReading else { return }
         let modified = (try? FileManager.default.attributesOfItem(atPath: configPath))?[.modificationDate] as? Date
         let due = force || hostOptionsReadAt.map { Date().timeIntervalSince($0) > 30 } ?? true
@@ -959,7 +984,30 @@ final class ServerController {
     /// Who was connected stays in the engine's last rdmc-sessions.json once it
     /// stops; a stopped engine has no sessions, so the file goes with it.
     private func forgetSessions() {
+        // Its last word first, then whatever was still open ended now.
+        if let list = readSessionList() { track(list) }
+        report(tracker.stopped(at: Date()))
         try? FileManager.default.removeItem(atPath: sessionsPath)
+    }
+
+    /// A read of the engine's file: notifications, and the window's Recent list.
+    private func track(_ list: (live: [LiveSession], ended: [LiveSession])) {
+        notifier.readStatusIfDue()
+        report(tracker.read(live: list.live, ended: list.ended, at: Date()))
+    }
+
+    private func report(_ changes: SessionTracker.Changes) {
+        notifier.tell(changes)
+        let ended = changes.before + changes.cameAndWent + changes.ended
+        guard !ended.isEmpty else { return }
+        // Newest first. Observed state, so not while the menu is open.
+        whenMenuClosed { [weak self] in
+            guard let self else { return }
+            let known = Set(self.recentSessions.map(\.key))
+            let new = ended.filter { !known.contains($0.key) }
+                .sorted { ($0.ended ?? $0.since) > ($1.ended ?? $1.since) }
+            if !new.isEmpty { self.recentSessions = Array((new + self.recentSessions).prefix(20)) }
+        }
     }
 
     private var quitting = false
@@ -974,6 +1022,8 @@ final class ServerController {
         guard !uninstalled else { return }
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
         let path = logDir + "/app.log"
+        // At launch and as it grows: the app can run for months (decision 0045).
+        Self.rotateIfBig(path)
         let stamp = ISO8601DateFormatter().string(from: Date())
         if let h = FileHandle(forWritingAtPath: path) ?? { FileManager.default.createFile(atPath: path, contents: nil); return FileHandle(forWritingAtPath: path) }() {
             h.seekToEndOfFile(); h.write("\(stamp) \(line)\n".data(using: .utf8)!); h.closeFile()
@@ -1092,7 +1142,7 @@ final class ServerController {
     /// the User-Agent and nothing else of this Mac; GitHub sees the address it comes from. It
     /// downloads and installs nothing. Off with the switch in the window (decision 0045).
     func checkForUpdate() {
-        guard updateCheckEnabled else { return }
+        guard updateCheckEnabled, !uninstalled else { return }
         var req = URLRequest(url: Self.releasesAPI)
         req.timeoutInterval = 10
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

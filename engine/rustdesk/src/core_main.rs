@@ -483,7 +483,11 @@ pub fn core_main() -> Option<CoreMainAction> {
                     write_status_file(&path, &crate::server::session_names::sessions_json());
                     // remotedisplay: launchd's engine.log has no rotation of its own (0045).
                     crate::log_files::rotate_stderr_file_if_due();
-                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    // remotedisplay: every 2 s, and at once when a session starts or ends, so
+                    // the app sees one that lasts less than its 2 s poll (decision 0045).
+                    crate::server::session_names::wait_for_change(
+                        std::time::Duration::from_secs(2),
+                    );
                 });
                 // remotedisplay: ALL input on macOS (mouse/keyboard) is dispatched to
                 // `QUEUE = Queue::main()` (the main thread's queue). The Flutter
@@ -1116,23 +1120,22 @@ fn is_quick_support_exe(exe: &str) -> bool {
 
 /// remotedisplay: one of the status files the server app reads (decision 0009), whole or not
 /// at all (temp file + rename: the app, which reads it every 2 s, never sees a torn JSON) and
-/// readable by this user only, whatever the folder's or the umask's modes (decision 0045).
+/// readable by this user only, whatever the folder's or the umask's modes (decision 0045). The
+/// temp file is made anew each time, and never through a link: whatever is at its path goes
+/// first (a link is removed, not followed).
 #[cfg(all(target_os = "macos", not(feature = "flutter")))]
 fn write_status_file(path: &str, body: &str) {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let tmp = format!("{}.tmp", path);
+    let _ = std::fs::remove_file(&tmp);
     let written = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .custom_flags(hbb_common::libc::O_NOFOLLOW)
         .mode(0o600)
         .open(&tmp)
-        .and_then(|mut file| {
-            // A temp file an older engine left has its old mode: create() keeps it.
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            file.write_all(body.as_bytes())
-        });
+        .and_then(|mut file| file.write_all(body.as_bytes()));
     if written.is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }

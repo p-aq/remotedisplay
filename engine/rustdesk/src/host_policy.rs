@@ -195,11 +195,16 @@ pub fn cli_set_host_option(args: &[String]) {
 /// `rdmcd --close-session <id>`: the server app's End for one session (decision 0045). The
 /// running `--server` ends it as the connection manager's Disconnect would.
 pub fn cli_close_session(args: &[String]) {
-    let [_, id] = args else {
-        println!("close-session failed: use --close-session <id>");
-        return;
+    // `<id> <since>` from the server app; `<id>` alone by hand.
+    let payload = match args {
+        [_, id] => id.to_owned(),
+        [_, id, since] => format!("{id} {since}"),
+        _ => {
+            println!("close-session failed: use --close-session <id> [<since>]");
+            return;
+        }
     };
-    match ask_running_to(IPC_CLOSE_SESSION, id.to_owned()) {
+    match ask_running_to(IPC_CLOSE_SESSION, payload) {
         Asked::Answer(Ok(())) => println!("Done!"),
         Asked::Answer(Err(err)) => println!("close-session failed: {err}"),
         Asked::Refused => println!("close-session failed: {REFUSED}"),
@@ -207,13 +212,26 @@ pub fn cli_close_session(args: &[String]) {
     }
 }
 
-/// In the running `--server`: ends the logged-in session `payload` names.
+/// In the running `--server`: ends the logged-in session `payload` names, `<id>` or
+/// `<id> <since>` (the session's login time, which an id reused after a restart lacks).
 fn close_session(payload: &str) -> Result<(), String> {
-    let id: i32 = payload
-        .trim()
-        .parse()
-        .map_err(|_| format!("{payload:?} is not a session id"))?;
-    if crate::server::session_names::close(id) {
+    let mut words = payload.split_whitespace();
+    let id: i32 = words
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| format!("{payload:?} is not a session id"))?;
+    let since = match words.next() {
+        Some(since) => Some(
+            since
+                .parse::<u64>()
+                .map_err(|_| format!("{since:?} is not a login time"))?,
+        ),
+        None => None,
+    };
+    if words.next().is_some() {
+        return Err(format!("{payload:?} is not a session id"));
+    }
+    if crate::server::session_names::close(id, since) {
         log::info!("host policy: session {id} ended from the server app (decision 0045)");
         Ok(())
     } else {
@@ -1161,5 +1179,18 @@ mod tests {
         assert!(new_password_problem("twelve-chars").is_none());
         // Characters, not bytes.
         assert!(new_password_problem("ééééééééééé").is_some());
+    }
+
+    #[test]
+    fn close_session_takes_an_id_and_maybe_its_login_time() {
+        // No session is logged in in a test: each well-formed request finds none.
+        let none = "no logged-in session has id 7; it may have ended already";
+        assert_eq!(close_session("7").unwrap_err(), none);
+        assert_eq!(close_session(" 7 1798227725 ").unwrap_err(), none);
+        assert_eq!(close_session("abc").unwrap_err(), "\"abc\" is not a session id");
+        assert_eq!(close_session("").unwrap_err(), "\"\" is not a session id");
+        assert_eq!(close_session("7 soon").unwrap_err(), "\"soon\" is not a login time");
+        assert_eq!(close_session("7 -1").unwrap_err(), "\"-1\" is not a login time");
+        assert_eq!(close_session("7 1 2").unwrap_err(), "\"7 1 2\" is not a session id");
     }
 }

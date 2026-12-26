@@ -1377,7 +1377,13 @@ impl Connection<'_> {
             try_stop_record_cursor_pos();
         }
         conn.on_close("End", true).await;
-        log::info!("#{} connection loop exited", id);
+        // remotedisplay: at debug for a peer that never logged in, which anyone can make
+        // (decision 0045); a session's end stays in the log.
+        if conn.authorized {
+            log::info!("#{} connection loop exited", id);
+        } else {
+            log::debug!("#{} connection loop exited", id);
+        }
         let close_timeout = if conn.sent_final_message {
             peer_close_timeout(conn.stream, is_kcp, manual_disconnect, conn.authorized)
         } else {
@@ -5763,7 +5769,12 @@ impl Connection<'_> {
         // We can add a (Vec<conn_id>, input device) to avoid this.
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
-        log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        // remotedisplay: at debug for a peer that never logged in (decision 0045).
+        if self.authorized {
+            log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        } else {
+            log::debug!("#{} Connection closed: {}", self.inner.id(), reason);
+        }
         // remotedisplay: or the host's own switch, as the last session ends (decision 0042).
         if (lock && self.lock_after_session_end
             || crate::host_policy::lock_after_last_session(self.inner.id()))
