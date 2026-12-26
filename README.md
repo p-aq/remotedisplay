@@ -83,6 +83,16 @@ themselves are the Mac's business (add virtual ones with
   before it changes the password or turns any of those on, whichever program asks, and keeps
   the password's hash in the login keychain; a program running as you on the Mac can still
   replace that keychain item (decision 0044). Details in [`server-mac/README.md`](server-mac/README.md).
+- **Two-factor login, if you want it.** The server's window can add a 6-digit code from an
+  authenticator app (the Passwords app on an iPhone or Mac, or another one) to the password. It
+  shows a QR code and turns on only once a code from your phone comes back. The key stays in the
+  Mac's login keychain, and each code works once. Turning it off or replacing the key needs
+  Touch ID or the Mac's login password. A controller you trust skips the code for 90 days, but
+  still needs the password. Now that the client checks the Mac's key (decision 0041), what it
+  adds is this: a password that leaked, was reused, was guessed or was seen being typed no longer
+  logs anyone in. It doesn't protect a session already open, a trusted controller, or the Mac
+  from a program running as you, which can delete the key so that it is off at the next start
+  (decision 0048).
 - Clients for **Windows, macOS 12+, Android and iOS** (Flutter); server for **macOS 14+**
   on Apple silicon (menu-bar app, notarized).
 

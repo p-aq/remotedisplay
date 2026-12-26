@@ -59,6 +59,17 @@ all the configuration and status:
   *Let devices on this network find this Mac* (on: discovery replies carry only the engine id,
   host name and platform, to addresses the whitelist admits, at most 10 a second); *Logins*, the
   login rules the engine has in effect (permanent password, no server, which addresses).
+- **Two-factor login** (decision 0048): *Set Up…* runs `rdmcd --two-factor begin`. The running
+  engine makes a key and sends it back once, and the sheet shows it as a QR code (drawn with
+  CoreImage) and as text with *Copy* (concealed, kept off Universal Clipboard). *Turn On* sends
+  the first code (`--two-factor confirm`, on stdin), and only that turns it on. The key is in the
+  login Keychain (*Remote Display MC Server*, account `two-factor`), never in a file; the file
+  only marks it on (`rd-two-factor`). *Turn Off…* and *Set Up Again…* wait for the engine's
+  owner check (Touch ID or the login password, up to two minutes). While it's on: *Devices can
+  be trusted for 90 days* (on; turning it on asks the owner), the trusted devices by name, and
+  *Forget All*. *Key unreadable* means the Keychain item is gone or couldn't be read: no device
+  logs in until the key is set up again or turned off. The controller asks for the code in the
+  engine's own dialog, with *Trust this device*.
 - **What a controller can do**: *View only* (off), *Privacy mode* (on: the controller offers
   it), *Let controllers share their camera and microphone* (off by default;
   `rdmcd --set-device-forward on|off` over IPC, state read back from `rdmc-perms.json`'s
@@ -300,7 +311,8 @@ will remove, then (decision 0045): removes Remote Display Camera and Microphone 
 login item, and runs the bundled `uninstall.sh --server`, which stops this bundle's engine,
 unloads and deletes the LaunchAgent, deletes the logs, the status files, the per-user IPC
 folder, the app's caches and saved state, the `RemoteDisplayMC` settings and logs folders and
-the login Keychain item *Remote Display MC Server*. The `RemoteDisplayMC` folders are shared
+the login Keychain items *Remote Display MC Server* (the password, and the two-factor key if
+there is one). The `RemoteDisplayMC` folders are shared
 with the controller, which keeps its pinned host keys there: they stay, and the list says why,
 while the controller is anywhere on this Mac (at its path, wherever Spotlight finds it outside
 a Trash, running, or with its own settings still in your Library). It ends with what is left for
