@@ -57,12 +57,16 @@ The review found four things on the controller, the machine that connects to the
      or without a port, or a name with a port, as hbb_common's `is_ip_str` and
      `is_domain_port_str` read them, with a port of 1-65535. Engine ids, `id@server`,
      `/r` and `?key=` are refused, so a link can't send the controller to a rendezvous or relay
-     server. What can pass is plain ASCII, so the address shown is the one connected to.
+     server. What can pass is plain ASCII, and an address made of numbers must be a plain
+     dotted quad (no leading zeros, short or hex forms, which resolvers can read as another
+     address), so the address shown is the one connected to.
    - **Asks**, on the main window (shown and focused; a launch by link no longer hides it),
-     naming the address in a box of its own: whether a key is pinned for it (then the name on
-     its card, and that another key stops the connection) or not (then package B's key check
-     comes next, before any login), whether it will log in with the saved password or the
-     computer will ask, and that what the user types and copies in the session goes to that
+     naming the address in a box of its own: whether a key is pinned for it, read from the
+     peer file (then the name on its card, and that another key stops the connection) or not
+     (then a key pinned under another address means that Mac, and any other key is shown
+     before any login: package B's key check), whether it will log in with the password saved
+     for the address, with one saved for another address of the same Mac (the same key), or
+     ask, and that what the user types, and copies while the clipboard is shared, goes to that
      computer. **Cancel** has the focus, so Enter, Escape, a click outside and closing the
      dialog all cancel; only **Connect** connects. The name a computer gives itself is shown
      only once its key is pinned: an unknown host can call itself anything.
@@ -72,7 +76,10 @@ The review found four things on the controller, the machine that connects to the
      Mac needs none, since the saved password (only after Connect) or the password dialog
      logs in. A password passed with `--password` on the launch command line comes from a
      program on this computer, which could do anything the app does; it is used for that
-     session after Connect and never saved (`rd-remember` = `N`). A `--password` that a second
+     session after Connect, and the password saved for the address, if any, stays as it is
+     (`rd-remember` = `K`, `keep_saved_password`; a password typed in the session is saved or
+     not as the user chooses there). Arguments that carry a link, in any case of the scheme
+     and anywhere among them, count as a link's. A `--password` that a second
      copy forwards is read as a link's, because what arrives over `_url` can't be told apart
      from a link. `--relay`, `--switch_uuid` and `--request-approval` are dropped: there is no
      relay or rendezvous server, no switching sides, and no one at a headless Mac to approve.
@@ -83,7 +90,9 @@ The review found four things on the controller, the machine that connects to the
      start) waits for it.
    - **Can be turned off**: *Open rdmc:// links* in the controller's Settings (on). Off, a link
      gets a notice that names the setting; the launch arguments are still asked about.
-   - On mobile the home hands its links to the same gate, through the same parser forms.
+   - On mobile the home hands its links to the same gate, through the same parser forms;
+     with the hook set, the engine's own mobile link branches (connect, `config`,
+     `password`) don't act either.
    - Windows: the installer still registers the scheme (`release/windows/remotedisplay.iss`);
      whether to keep that waits for the Windows work. The gate is shared Dart, so a Windows
      build asks the same way.
@@ -93,7 +102,12 @@ The review found four things on the controller, the machine that connects to the
    Tailscale CLI) and the Tailscale addresses this controller already knows; the home neither
    lists nor re-checks LAN addresses an earlier scan found, and says so under the cards and in
    Refresh's tooltip. Addresses added by hand and the ones connected to are still re-checked.
+   macOS's local network check (a Bonjour service announced and looked for) runs then only
+   when such an address is on a network other than Tailscale, and its 20 s repeat only while
+   the app is in front.
    The default is lighter, on or off:
+   - each network the controller is on (Wi-Fi, Ethernet, a VPN) is asked, as before, and
+     the broadcast goes out on each: the Settings text says so;
    - a /24 or smaller subnet is scanned whole as before; on a /22 or /23 only this address's
      own /24 (at most 256 instead of 1,022); a larger subnet is still never scanned. Home
      networks are /24; a larger one is almost always managed, where a scan raises alarms, and
@@ -108,10 +122,11 @@ The review found four things on the controller, the machine that connects to the
    The host doesn't scan, so nothing changes there.
 3. **The clipboard: a default in Settings and a clear switch per session.** *Share the
    clipboard in sessions* (on, as today) is the local option `rdmc-share-clipboard`. Every
-   session starts with it, whatever an earlier session left in the peer file
-   (`LoginConfigHandler::initialize`, HOOKS.md E27); the Input menu shows **Share clipboard**
-   (checked while shared, "text, formatting, pictures · both ways") and changes only the
-   session in progress. Upstream's per-peer memory is given up: one rule, the setting for
+   session starts with it, whatever the peer file says (`LoginConfigHandler::initialize`,
+   HOOKS.md E27), and keeps it when the engine reloads and saves the peer file during the
+   session (at login and for every other menu setting: `save_config`); the Input menu shows
+   **Share clipboard** (checked while shared, "text, formatting, pictures · both ways") and
+   changes only the session in progress, not the peer file. Upstream's per-peer memory is given up: one rule, the setting for
    every start and the menu for now, is easier to know than which Mac remembered what. The
    default stays on: copying between the Mac and the controller is a main use, and a session
    is a deliberate act. Since package B every direct session is encrypted and the host
@@ -159,16 +174,19 @@ The review found four things on the controller, the machine that connects to the
 - `client/test/link_gate_test.dart` (19 tests): the parser (every kind, the last kind
   winning, a missing or empty target, `--password` kept only from the command line), the
   mobile forms, `isDirectAddress` (IPv4/IPv6 with and without a port, names with a port;
-  refused: engine ids, `id@server`, `?key=`, `/r`, ports 0 and 70000, Cyrillic look-alikes,
-  direction and control characters, over-long input), `decideLink`, the queue (a request
+  refused: engine ids, `id@server`, `?key=`, `/r`, ports 0 and 70000, leading zeros, short
+  and hex forms, Cyrillic look-alikes, direction and control characters, over-long input),
+  `decideLink`, the queue (a request
   before the home waits, one during a dialog is dropped), the engine hook through
   `handleUriLink(uri:)` and `(uriString:)`, and the dialog (its lines; Enter and Escape cancel,
-  Cancel is focused, only Connect returns true). `flutter test`: 111 pass; `flutter analyze`:
-  the 20 old infos, none in the new files.
+  Cancel is focused, only Connect returns true; the clipboard line follows the setting).
+  `flutter test`: 111 pass; `flutter analyze`: the 20 old infos, none in the new files.
 - Engine (`cargo test --lib --features hwcodec,screencapturekit`, HOME on a scratch folder):
-  392 pass, 18 ignored, with 4 new tests for the settings and the subnet arithmetic (/24 and
+  393 pass, 18 ignored, with 5 new tests: the settings, the subnet arithmetic (/24 and
   smaller whole, the own /24 on a /22 or /23, nothing larger or for a non-contiguous mask,
-  never the own address).
+  never the own address), and the session's clipboard state kept over the peer-file reloads
+  and changed by the menu toggle without touching the file, with the file and the session
+  disagreeing both ways.
 - The macOS controller built with `release/release-mac.sh --skip-android --skip-ios
   --skip-server --skip-notarize` (ad hoc), run from the build folder with HOME on a scratch
   folder, the screen locked (so read through its log, not looked at). Every request went

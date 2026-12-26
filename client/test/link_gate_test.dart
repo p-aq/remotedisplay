@@ -87,6 +87,7 @@ void main() {
         '192.168.1.5',
         '192.168.1.5:21118',
         '100.101.102.103',
+        '10.0.0.0:21118',
         'fe80::1',
         '2001:db8::5',
         '[2001:db8::5]:21118',
@@ -112,6 +113,11 @@ void main() {
         '192.168.1.5:70000',
         '[2001:db8::5]:0',
         '256.1.1.1',
+        '010.0.0.5',
+        '192.168.001.5:21118',
+        '10.1:21118',
+        '0x7f000001:21118',
+        '0x7f.0.0.1:21118',
         '1.2.3.4 --password x',
         'mac\u202eexample.com:21118',
         'm\u0430c.example.com:21118', // Cyrillic a
@@ -227,7 +233,7 @@ void main() {
     test('what it says', () {
       final unknown = LinkConfirmDialog.lines(link, const LinkTargetInfo());
       expect(unknown[0], startsWith('No key is remembered for this address'));
-      expect(unknown[1], 'The computer asks for its password.');
+      expect(unknown[1], startsWith('It logs in with a password saved for another address'));
       expect(unknown[2], contains('It is not used'));
       expect(unknown.last, contains('what you type and copy goes to that computer'));
       final known = LinkConfirmDialog.lines(
@@ -245,6 +251,9 @@ void main() {
               password: 'pw'),
           const LinkTargetInfo(savedPassword: true));
       expect(cli[1], contains('given on the command line, which is not saved'));
+      final noClipboard =
+          LinkConfirmDialog.lines(link, const LinkTargetInfo(shareClipboard: false));
+      expect(noClipboard.last, contains('clipboard sharing is off'));
     });
 
     Future<bool?> open(WidgetTester tester) async {

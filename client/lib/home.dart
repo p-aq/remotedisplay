@@ -203,7 +203,7 @@ class _ClientHomeState extends State<ClientHome>
       if (!_connecting && _active) _probeAll();
       // macOS's own prompt may still be waiting, which reads as "denied": ask
       // again until it's allowed, as the server app does.
-      if (_localNetwork == LocalNetworkAccess.denied) {
+      if (_localNetwork == LocalNetworkAccess.denied && _active) {
         _localNetworkCheck.newRound();
         _checkLocalNetwork();
       }
@@ -267,19 +267,28 @@ class _ClientHomeState extends State<ClientHome>
     final ok = await confirmLink(context, r, info);
     debugPrint('[links] ${ok ? 'Connect' : 'cancelled'}: $r');
     if (!ok || !mounted) return;
-    // A command-line password is used for this session only; a link's never.
-    await _connect(r.target, password: r.password, remember: false);
+    // A command-line password is used for this session only, and what is saved
+    // for the address stays; a link's is never used.
+    await _connect(r.target, password: r.password, oneTime: true);
   }
 
-  /// What the confirmation says about [target]. The name a computer gives
-  /// itself is shown only once its key is pinned: an unknown host can call
-  /// itself anything.
+  /// What the confirmation says about [target]. The pin is read from the
+  /// peer file now, not from the recent list, which may still be loading at a
+  /// cold start. The name a computer gives itself is shown only once its key
+  /// is pinned: an unknown host can call itself anything.
   Future<LinkTargetInfo> _linkTargetInfo(String target) async {
-    Peer? recent;
-    for (final p in gFFI.recentPeersModel.peers) {
-      if (p.id == target) recent = p;
+    var pinned = false;
+    try {
+      final s = await bind.mainLoadRecentPeersForAb(filter: jsonEncode([target]));
+      for (final p in (s.isEmpty ? const [] : jsonDecode(s) as List)) {
+        if (p is Map && p['id'] == target && '${p['host_key'] ?? ''}'.isNotEmpty) {
+          pinned = true;
+        }
+      }
+    } catch (_) {
+      pinned = gFFI.recentPeersModel.peers
+          .any((p) => p.id == target && p.hostKey.isNotEmpty);
     }
-    final pinned = recent != null && recent.hostKey.isNotEmpty;
     String? name;
     if (pinned) {
       for (final m in _machines()) {
@@ -290,7 +299,11 @@ class _ClientHomeState extends State<ClientHome>
     try {
       saved = await bind.mainPeerHasPassword(id: target);
     } catch (_) {}
-    return LinkTargetInfo(name: name, savedPassword: saved, keyPinned: pinned);
+    return LinkTargetInfo(
+        name: name,
+        savedPassword: saved,
+        keyPinned: pinned,
+        shareClipboard: ControllerSettings.shareClipboard);
   }
 
   @override
@@ -513,6 +526,13 @@ class _ClientHomeState extends State<ClientHome>
   /// while denied, and when the app comes back to the front. Never twice at
   /// once. No answer, or another platform, is unknown and shows nothing.
   Future<void> _checkLocalNetwork() async {
+    // With finding computers on this network off, the check (a Bonjour service
+    // announced and looked for on the network) runs only for an address of this
+    // network the user added or connected to (decision 0046).
+    if (!ControllerSettings.lanScan &&
+        !_knownIps().any((ip) => !_isTailscale(ip))) {
+      return;
+    }
     if (!isMacOS || !_localNetworkCheck.start()) return;
     var access = LocalNetworkAccess.unknown;
     try {
@@ -767,16 +787,19 @@ class _ClientHomeState extends State<ClientHome>
   // ── connecting ──────────────────────────────────────────────────────────
 
   Future<void> _connect(String id,
-      {String? password, bool remember = true}) async {
+      {String? password, bool remember = true, bool oneTime = false}) async {
     if (id.isEmpty || _connecting) return;
     setState(() => _connecting = true);
     try {
       // A password typed here is remembered (or not) as chosen: the engine
       // reads this per-peer flag when the session is created (session_add).
+      // K: a one-time password (command line) that leaves the saved one alone.
       await bind.mainSetPeerOption(
           id: id,
           key: 'rd-remember',
-          value: password == null ? '' : (remember ? 'Y' : 'N'));
+          value: password == null
+              ? ''
+              : (oneTime ? 'K' : (remember ? 'Y' : 'N')));
     } catch (_) {}
     try {
       if (isDesktop) {

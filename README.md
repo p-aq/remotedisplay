@@ -48,9 +48,10 @@ themselves are the Mac's business (add virtual ones with
   other display and never changes the Mac's configuration.
 - **Finds your Mac, at home and away.** Computers on your LAN show up by themselves, and
   once a client has logged in, the Mac tells it its Tailscale address, so it stays reachable
-  from other networks. To find them, the controller asks each address of its own /24 (none
-  on a network larger than a /22) at start, on Refresh and when you come back after a
-  minute; its Settings can turn that off, and computers added by address and Tailscale
+  from other networks. To find them, the controller broadcasts and asks the addresses of
+  each network it is on (Wi-Fi, Ethernet, a VPN): all of one up to a /24, the own /24 of a
+  /22 or /23, none of a larger one; at start, on Refresh and when you come back after a
+  minute. Its Settings can turn that off, and computers added by address and Tailscale
   devices still work (decision 0046).
   Pick the network per computer; passwords are remembered per address.
 - **iPad with an external monitor.** Put one of the Mac's displays on the connected

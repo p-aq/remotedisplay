@@ -1421,8 +1421,9 @@ pub fn session_add(
     );
 
     // remotedisplay: a password preset by the client's connect sheet is remembered, or not,
-    // as the per-peer option `rd-remember` says (the client sets Y/N right before connecting).
-    // Without it the default stays: remember only when one was already saved.
+    // as the per-peer option `rd-remember` says (the client sets Y/N right before connecting);
+    // K, for a one-time password from the command line, leaves the saved one as it is
+    // (decision 0046). Without it the default stays: remember only when one was already saved.
     if remember_preset {
         let flag = hbb_common::config::PeerConfig::load(&id)
             .options
@@ -1432,6 +1433,11 @@ pub fn session_add(
         match flag.as_str() {
             "Y" => session.lc.write().unwrap().remember = true,
             "N" => session.lc.write().unwrap().remember = false,
+            "K" => {
+                let mut lc = session.lc.write().unwrap();
+                lc.remember = false;
+                lc.keep_saved_password = true;
+            }
             _ => {}
         }
     }

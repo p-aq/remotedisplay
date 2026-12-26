@@ -2345,9 +2345,12 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   var fromLink = true;
   if (cmdArgs != null && cmdArgs.isNotEmpty) {
     args = cmdArgs;
-    fromLink = false;
+    // remotedisplay: arguments that carry a link count as a link's, whatever the case of
+    // the scheme (Windows' handler lookup ignores it) and wherever it sits.
+    final prefix = bind.mainUriPrefixSync().toLowerCase();
+    fromLink = args.any((a) => a.toLowerCase().startsWith(prefix));
     // rustdesk <uri link>
-    if (args[0].startsWith(bind.mainUriPrefixSync())) {
+    if (args[0].toLowerCase().startsWith(prefix)) {
       fromLink = true;
       final uri = Uri.tryParse(args[0]);
       if (uri != null) {
@@ -2519,7 +2522,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     command = '--connect';
     id = uri.path.substring("/new/".length);
   } else if (uri.authority == "config") {
-    if (isAndroid || isIOS) {
+    // remotedisplay: with the client's hook set, links never act by themselves (HOOKS.md #12).
+    if ((isAndroid || isIOS) && uriLinkHook == null) {
       final allowDeepLinkServerSettings =
           bind.mainGetBuildinOption(key: kOptionAllowDeepLinkServerSettings) ==
               'Y';
@@ -2541,7 +2545,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     }
     return null;
   } else if (uri.authority == "password") {
-    if (isAndroid || isIOS) {
+    if ((isAndroid || isIOS) && uriLinkHook == null) {
       final allowDeepLinkPassword =
           bind.mainGetBuildinOption(key: kOptionAllowDeepLinkPassword) == 'Y';
       if (!allowDeepLinkPassword) {
@@ -2595,7 +2599,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     }
   }
 
-  if (isMobile && id != null) {
+  // remotedisplay: with the client's hook set, the request goes to it (HOOKS.md #12).
+  if (isMobile && id != null && uriLinkHook == null) {
     final forceRelay = queryParameters["relay"] != null;
     final password = queryParameters["password"];
     final loginMethod = requestApproval ? 'request-approval' : '';

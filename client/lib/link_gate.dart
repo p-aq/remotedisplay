@@ -149,10 +149,24 @@ final _domainPort = RegExp(
 /// server: the same patterns as hbb_common's `is_ip_str` / `is_domain_port_str`, plus a
 /// port of 1-65535 and a length cap. Everything such an address can contain is plain
 /// ASCII, so what the dialog shows is what the engine connects to.
+final _numericLabel = RegExp(r'^(0x[0-9a-f]*|[0-9]+)$', caseSensitive: false);
+final _plainOctet = RegExp(r'^(0|[1-9][0-9]{0,2})$');
+
 bool isDirectAddress(String s) {
   if (s.isEmpty || s.length > 260) return false;
   if (!(_ipv4.hasMatch(s) || _ipv6.hasMatch(s) || _domainPort.hasMatch(s))) {
     return false;
+  }
+  // An address made of numbers must be a plain dotted quad: resolvers can read a leading
+  // zero as octal (010.0.0.5 as 8.0.0.5), and short or hex forms (10.1, 0x0a000001) as
+  // other addresses than they look like.
+  if (':'.allMatches(s).length <= 1) {
+    final labels = s.split(':').first.split('.');
+    if (labels.every(_numericLabel.hasMatch) &&
+        (labels.length != 4 ||
+            !labels.every((l) => _plainOctet.hasMatch(l) && int.parse(l) <= 255))) {
+      return false;
+    }
   }
   final port = RegExp(r'\]:(\d+)$|^[^:]*:(\d+)$').firstMatch(s);
   if (port != null) {
@@ -211,10 +225,14 @@ class LinkTargetInfo {
   /// A host key is pinned for this address (decision 0041): the engine stops at any other.
   final bool keyPinned;
 
+  /// Sessions start with the clipboard shared (the controller's setting).
+  final bool shareClipboard;
+
   const LinkTargetInfo({
     this.name,
     this.savedPassword = false,
     this.keyPinned = false,
+    this.shareClipboard = true,
   });
 }
 
@@ -312,25 +330,34 @@ class LinkConfirmDialog extends StatelessWidget {
       {super.key, required this.request, required this.info});
 
   /// The lines under the address, in order (also what the tests read).
+  /// What happens after Connect, as the engine does it (decision 0041): a pinned key is
+  /// checked; with none pinned here, a key pinned under another address means that Mac
+  /// (and its saved password may be used), any other key is shown first.
   static List<String> lines(LinkRequest r, LinkTargetInfo info) => [
         if (info.keyPinned)
           '${info.name == null ? 'This address' : '"${info.name}"'}: its key is remembered '
               'from an earlier session, and the connection stops if the computer there '
               'shows another one.'
         else
-          'No key is remembered for this address. Before it logs in, Remote Display MC '
-              'shows the computer\'s key: compare it with the one Remote Display MC Server '
-              'shows on your Mac, and disconnect if they differ.',
+          'No key is remembered for this address. If the computer there shows the key of '
+              'a Mac you connected to at another address, it is that Mac and connects as '
+              'it; any other key is shown to you before it logs in: compare it with the one '
+              'Remote Display MC Server shows on your Mac, and disconnect if they differ.',
         if (!r.fromLink && r.password != null)
           'It logs in with the password given on the command line, which is not saved.'
         else if (info.savedPassword)
           'It logs in with the password saved for this address.'
         else
-          'The computer asks for its password.',
+          'It logs in with a password saved for another address of the same Mac (the same '
+              'key), if there is one; otherwise you are asked for the password.',
         if (r.fromLink && r.carriedPassword)
           'The link also contained a password. It is not used: a link never logs in by itself.',
-        'In the session, what you type and copy goes to that computer, and it can put text '
-            'and pictures on your clipboard. Cancel if you did not just ask for this.',
+        if (info.shareClipboard)
+          'In the session, what you type and copy goes to that computer, and it can put text '
+              'and pictures on your clipboard. Cancel if you did not just ask for this.'
+        else
+          'In the session, what you type goes to that computer (clipboard sharing is off). '
+              'Cancel if you did not just ask for this.',
       ];
 
   @override

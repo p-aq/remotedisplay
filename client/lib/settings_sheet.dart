@@ -43,12 +43,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
             ControllerSettings.lanScanKey,
             'Find computers on this network',
             'When the app starts, when you come back to it after a minute and on '
-                'Refresh, it asks each address on this network, up to the 256 around this '
-                'computer, whether it runs Remote Display MC Server (a ping to UDP port '
-                '21119 and a connection to port 21118), and broadcasts a discovery ping. '
-                'On a network larger than a /22, as at many offices and schools, it scans '
-                'nothing. Off: only computers you added by address, the ones you connected '
-                'to and your Tailscale devices are checked.',
+                'Refresh, it broadcasts a discovery ping and asks addresses of each network '
+                'this computer is on (Wi-Fi, Ethernet, a VPN) whether they run Remote '
+                'Display MC Server (a ping to UDP port 21119 and a connection to port '
+                '21118): every address of a network of up to 256, the 256 around this '
+                'computer on one of up to 1,024, none on a larger one. Off: only computers '
+                'you added by address, the ones you connected to and your Tailscale '
+                'devices are checked.',
           ),
           _row(
             ui,
