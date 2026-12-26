@@ -107,6 +107,12 @@ pub fn verify2fa(code: String) -> bool {
 }
 
 pub fn get_2fa(raw: Option<String>) -> Option<TOTP> {
+    // remotedisplay: rdmcd --server keeps its key in the login Keychain (decision 0048).
+    if raw.is_none() {
+        if let Some(in_use) = crate::host_2fa::in_use() {
+            return in_use;
+        }
+    }
     TOTPInfo::from_str(&raw.unwrap_or(Config::get_option("2fa")))
         .map(|x| Some(x))
         .unwrap_or_default()

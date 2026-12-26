@@ -13,6 +13,8 @@ pub struct LoginProof {
     pub token: Vec<u8>,
     pub legacy: Option<[u8; TOKEN_BYTES]>,
     pub supports_v2: bool,
+    /// remotedisplay: the host key a direct session's proof is bound to (decisions 0041, 0048).
+    pub host_key: Option<Vec<u8>>,
 }
 
 impl LoginProof {
@@ -33,6 +35,7 @@ impl LoginProof {
                 },
             )?,
             supports_v2: request.trusted_device_v2_supported,
+            host_key: None,
         })
     }
 }

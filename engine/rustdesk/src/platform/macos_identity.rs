@@ -117,6 +117,7 @@ fn label(account: &str) -> String {
     match account {
         "permanent-password" => "Remote Display MC Server: this Mac's remote access password".to_owned(),
         "saved-passwords" => "Remote Display MC: passwords remembered for other Macs".to_owned(),
+        "two-factor" => "Remote Display MC Server: this Mac's two-factor login key".to_owned(),
         other => format!("Remote Display MC: {other}"),
     }
 }
