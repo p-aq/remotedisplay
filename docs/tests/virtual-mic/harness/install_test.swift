@@ -37,6 +37,23 @@ enum InstallTest {
         return bundle
     }
 
+    /// The bundle's code directory hash for each architecture, as the server's Makefile pins
+    /// them in an ad hoc build (`codesign --verify` checks every one).
+    static func cdhashes(_ bundle: String) -> [String] {
+        let archs = run("/usr/bin/lipo", ["-archs", bundle + "/Contents/MacOS/driver"]).output
+            .split(whereSeparator: \.isWhitespace).map(String.init)
+        return archs.compactMap { arch in
+            run("/usr/bin/codesign", ["-d", "-vvv", "--arch", arch, bundle]).output
+                .split(separator: "\n").first { $0.hasPrefix("CDHash=") }
+                .map { String($0.dropFirst("CDHash=".count)) }
+        }
+    }
+
+    /// The requirement an ad hoc build gives root: the identifier and the bundle's own hashes.
+    static func pin(_ bundle: String) -> String {
+        DriverInstallCommand.requirement(identifier: id, team: nil, cdhashes: cdhashes(bundle))!
+    }
+
     static func installed(_ destination: String) -> String {
         (NSDictionary(contentsOfFile: destination + "/Contents/Info.plist")?["CFBundleVersion"] as? String) ?? "nothing"
     }
@@ -52,7 +69,7 @@ enum InstallTest {
         try! fm.copyItem(atPath: makeDriver("old-" + name.replacingOccurrences(of: " ", with: "-"), marker: "old"), toPath: destination)
         let command = DriverInstallCommand.install(
             source: source, destination: destination, staging: staging,
-            requirement: requirement ?? DriverInstallCommand.requirement(identifier: id, team: nil), restartAudio: false,
+            requirement: requirement ?? pin(source), restartAudio: false,
             owner: nil)
         let r = run("/bin/sh", ["-c", command])
         let now = installed(destination)
@@ -74,21 +91,49 @@ enum InstallTest {
         check("a whole driver", source: makeDriver("good", marker: "new"), expect: "new")
         check("a path with quotes and spaces", source: makeDriver("it's a \"good\" one", marker: "new"), expect: "new")
 
+        // Pinned as the build pins it, then changed.
         let changed = makeDriver("changed", marker: "new")
+        let changedPin = pin(changed)
         try! Data("payload".utf8).write(to: URL(fileURLWithPath: changed + "/Contents/MacOS/driver"))
-        check("code changed after signing", source: changed, expect: "old", saying: "isn't the one it was built with")
+        check("code changed after signing", source: changed, requirement: changedPin, expect: "old",
+              saying: "isn't the one it was built with")
 
         let linked = makeDriver("linked", marker: "new")
+        let linkedPin = pin(linked)
         try! fm.removeItem(atPath: linked + "/Contents/MacOS/driver")
         try! fm.createSymbolicLink(atPath: linked + "/Contents/MacOS/driver", withDestinationPath: "/usr/bin/true")
-        check("code replaced by a link", source: linked, expect: "old", saying: "contains links")
+        check("code replaced by a link", source: linked, requirement: linkedPin, expect: "old", saying: "contains links")
 
         check("another program's signature", source: makeDriver("other", marker: "new", identifier: "com.example.other"),
               expect: "old", saying: "isn't the one it was built with")
         check("no team where one is required", source: makeDriver("adhoc", marker: "new"),
-              requirement: DriverInstallCommand.requirement(identifier: id, team: "ABCDE12345"), expect: "old",
+              requirement: DriverInstallCommand.requirement(identifier: id, team: "ABCDE12345", cdhashes: nil)!, expect: "old",
               saying: "isn't the one it was built with")
-        check("the app's driver is missing", source: root + "/nowhere.driver", expect: "old")
+        check("the app's driver is missing", source: root + "/nowhere.driver",
+              requirement: pin(makeDriver("pinned", marker: "new")), expect: "old")
+
+        // Ad hoc (decision 0045): only the driver this build pinned.
+        let rebuilt = makeDriver("rebuilt", marker: "new")
+        let pinnedBefore = pin(rebuilt)
+        let plist = NSMutableDictionary(contentsOfFile: rebuilt + "/Contents/Info.plist")!
+        plist["CFBundleGetInfoString"] = "changed and signed again"
+        plist.write(toFile: rebuilt + "/Contents/Info.plist", atomically: true)
+        precondition(run("/usr/bin/codesign", ["--sign", "-", "--identifier", id, "--force", rebuilt]).status == 0)
+        check("signed again after the build", source: rebuilt, requirement: pinnedBefore, expect: "old",
+              saying: "isn't the one it was built with")
+        check("another build's pin", source: makeDriver("unpinned", marker: "new"),
+              requirement: pin(makeDriver("pinned-elsewhere", marker: "other")), expect: "old",
+              saying: "isn't the one it was built with")
+        let twoArchs = makeDriver("two-archs", marker: "new")
+        check("a pin among others", source: twoArchs,
+              requirement: DriverInstallCommand.requirement(identifier: id, team: nil,
+                                                            cdhashes: [String(repeating: "0", count: 40)] + cdhashes(twoArchs)),
+              expect: "new")
+        let noPin = [nil, [], ["not-a-hash"], [String(repeating: "g", count: 40)]].allSatisfy {
+            DriverInstallCommand.requirement(identifier: id, team: nil, cdhashes: $0) == nil
+        }
+        print("no pin, no requirement".padding(toLength: 30, withPad: " ", startingAt: 0) + " " + (noPin ? "PASS" : "FAIL"))
+        if !noPin { failures += 1 }
 
         // Whatever started the app chose its umask; under 0 the bundle's files are writable by all.
         let mask = umask(0)
@@ -104,7 +149,7 @@ enum InstallTest {
             print(writable.joined(separator: "\n"))
         }
 
-        let pinned = DriverInstallCommand.requirement(identifier: "app.remotedisplay.server.mic", team: "ABCDE12345")
+        let pinned = DriverInstallCommand.requirement(identifier: "app.remotedisplay.server.mic", team: "ABCDE12345", cdhashes: nil)
         let expected = "=identifier \"app.remotedisplay.server.mic\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\""
         print("the requirement for a team".padding(toLength: 30, withPad: " ", startingAt: 0) + " " + (pinned == expected ? "PASS" : "FAIL"))
         if pinned != expected { failures += 1 }

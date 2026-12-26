@@ -33,6 +33,20 @@ final class ServerController {
     /// rdmc-sessions.json, which the engine rewrites every 2 s (decision 0009).
     /// Empty when the service is off. `sessions` stays the list: this only names its peers.
     var sessionNames: [String: String] = [:]
+    /// Each logged-in session, from the same file: who, from where, what kind and since when,
+    /// with the id `rdmcd --close-session` ends it by (decision 0045). Empty when the service is
+    /// off.
+    var liveSessions: [LiveSession] = []
+    /// The sessions that ended while this app ran, newest first, at most 20: the engine lists
+    /// its last ones, and the app keeps them when the engine stops (decision 0045).
+    var recentSessions: [LiveSession] = []
+    /// A notification for each new logged-in session (decision 0045); the window and the menu
+    /// bar icon show the sessions whether or not the owner allows notifications.
+    @ObservationIgnored let notifier = SessionNotifier()
+    /// What started and ended from one read of the engine's file to the next (decision 0045).
+    @ObservationIgnored private var tracker = SessionTracker()
+    /// The owner turned notifications off for this app (System Settings), or said no.
+    var notificationsDenied = false
     /// Whether a permanent password is set, from the engine's report (`rd-password-set`): the
     /// engine keeps the password in the login Keychain, not in a file this app reads
     /// (decision 0044).
@@ -115,6 +129,15 @@ final class ServerController {
     /// every 6 hours; the update itself stays manual (the link opens the releases page).
     /// This fork's releases: the original project's don't have the camera and microphone.
     var updateAvailable: String?
+    /// The owner's switch for the update check (decision 0045): on unless turned off in the
+    /// window. Off, the app asks GitHub nothing.
+    var updateCheckEnabled = UserDefaults.standard.object(forKey: ServerController.updateCheckKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(updateCheckEnabled, forKey: Self.updateCheckKey)
+            if updateCheckEnabled { checkForUpdate() } else { updateAvailable = nil }
+        }
+    }
+    static let updateCheckKey = "updateCheckEnabled"
     static let releasesPage = URL(string: "https://github.com/p-aq/remotedisplay/releases/latest")!
     private static let releasesAPI = URL(string: "https://api.github.com/repos/p-aq/remotedisplay/releases/latest")!
     private var updateTimer: Timer?
@@ -181,16 +204,21 @@ final class ServerController {
     /// The name of the controller at `peer`, on one line; nil until it logs in, or when the
     /// engine doesn't write the sessions file.
     func controllerName(_ peer: String) -> String? {
-        // The controller chose it: no control or format characters (a right-to-left override
-        // would reorder the menu's line, zero-width ones would show nothing), except the
-        // joiner inside emoji; whitespace becomes single spaces.
-        let visible = sessionNames[peer]?.unicodeScalars.filter {
+        sessionNames[peer].flatMap(Self.displayName)
+    }
+
+    /// A name the controller chose, as this app shows it: no control or format characters (a
+    /// right-to-left override would reorder the menu's line, zero-width ones would show
+    /// nothing), except the joiner inside emoji; whitespace becomes single spaces. nil when
+    /// nothing visible is left.
+    static func displayName(_ raw: String) -> String? {
+        let visible = raw.unicodeScalars.filter {
             $0.properties.isWhitespace || $0 == "\u{200D}"
                 || ![.control, .format].contains($0.properties.generalCategory)
         }
-        let name = visible.map { String(String.UnicodeScalarView($0)) }?
+        let name = String(String.UnicodeScalarView(visible))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return name?.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) == true ? name : nil
+        return name.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) ? name : nil
     }
 
     /// The menu's line for the sessions: who is connected, plus the number of sessions when
@@ -278,8 +306,19 @@ final class ServerController {
     // MARK: - Lifecycle
 
     func start() {
+        Self.rotateIfBig(logDir + "/app.log")
         // Read at launch, while the file on disk is still the one running: root's driver check pins this team.
         NSLog("[remotedisplay] own team: %@", DriverInstallCommand.ownTeam ?? "none (ad hoc)")
+        // And, in an ad hoc build, the driver this build ships (decision 0045).
+        NSLog("[remotedisplay] driver pin: %@", DriverInstallCommand.adHocDriverPin.map { $0.joined(separator: " ") } ?? "none")
+        notifier.name = { Self.displayName($0.name) }
+        notifier.appStart = tracker.appStart
+        notifier.onDenied = { [weak self] denied in
+            self?.whenMenuClosed {
+                guard let self, self.notificationsDenied != denied else { return }
+                self.notificationsDenied = denied
+            }
+        }
         engineProblem = Self.checkEngine(at: enginePath)
         if let problem = engineProblem { NSLog("[remotedisplay] engine problem: %@", problem) }
         engineVersion = readEngineVersion()
@@ -341,6 +380,9 @@ final class ServerController {
         updateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             self?.checkForUpdate()
         }
+        // Asked once, the first time the service is wanted: the owner is setting it up then,
+        // rather than when someone connects (decision 0045).
+        if serviceDesired { notifier.requestAuthorizationIfUndecided() }
         // Only start the engine if it isn't already up. Calling setServiceEnabled
         // unconditionally would bootout+bootstrap the LaunchAgent on every app
         // launch, killing any in-progress remote session.
@@ -353,7 +395,7 @@ final class ServerController {
     /// If the user wants the service active and the engine isn't up, relaunch it
     /// (with a minimum of 10 s between attempts).
     private func ensureDesiredState() {
-        guard !quitting, serviceDesired, !serviceRunning, !firstRefresh else { return }
+        guard !quitting, !uninstalled, serviceDesired, !serviceRunning, !firstRefresh else { return }
         guard Date().timeIntervalSince(lastAutoStart) > 10 else { return }
         lastAutoStart = Date()
         NSLog("[remotedisplay] engine not running but desired → starting")
@@ -361,9 +403,15 @@ final class ServerController {
     }
 
     func refresh() {
+        // Uninstalled: nothing is read or written again (decision 0045); `--host-options` would
+        // make the engine's settings file anew.
+        guard !uninstalled else { return }
         // Nothing changes while the menu-bar menu is open (see menuOpenSince); the next
-        // tick, 2 s later, catches up.
-        if menuOpen { return }
+        // tick, 2 s later, catches up. Only the notifications go on: they change nothing here.
+        if menuOpen {
+            if serviceRunning, let list = readSessionList() { track(list) }
+            return
+        }
         // Use pgrep (passive) to detect the engine. Do NOT probe the port with a
         // real connect(): on macOS every accepted connection spawns `caffeinate`,
         // so a 2s connect-probe kept the Mac awake forever and churned the engine's
@@ -413,7 +461,12 @@ final class ServerController {
         readHostOptionsIfDue()
         sessions = serviceRunning ? readSessions() : []
         // Like the forwarding file: a file left behind by a stopped engine names no one.
-        sessionNames = serviceRunning ? readSessionNames() : [:]
+        let list = serviceRunning ? readSessionList() : nil
+        let live = list?.live ?? []
+        if live != liveSessions { liveSessions = live }
+        sessionNames = Dictionary(live.map { ($0.address, $0.name) }, uniquingKeysWith: { first, _ in first })
+        // Only from a read that worked: a failed one doesn't end the open sessions.
+        if let list { track(list) }
         cameraExtension.refresh()
         microphoneDriver.refresh()
         refreshCameraFeeder()
@@ -486,24 +539,54 @@ final class ServerController {
         return obj
     }
 
-    /// Who is connected: {"192.168.1.245:37911": "<controller>"}, keyed as `peerAddress`
-    /// writes lsof's peers.
-    private func readSessionNames() -> [String: String] {
-        guard let data = FileManager.default.contents(atPath: sessionsPath),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String]
-        else { return [:] }
-        return obj
+    /// Who is logged in, and the last sessions that ended: {"sessions": [{"id": 3, "address":
+    /// "192.168.1.245:37911", "name": "<controller>", "kind": "control", "since": 1766650000}],
+    /// "ended": [{…, "ended": 1766650100}]}, addresses as `peerAddress` writes lsof's peers.
+    /// nil when there is no file or it can't be read.
+    private func readSessionList() -> (live: [LiveSession], ended: [LiveSession])? {
+        guard let data = FileManager.default.contents(atPath: sessionsPath) else { return nil }
+        return LiveSession.parse(data)
+    }
+
+    /// The sessions lsof sees that haven't logged in: at the password, or about to.
+    var connectionsAtThePassword: [String] {
+        let named = Set(liveSessions.map(\.address))
+        return sessions.filter { !named.contains($0) }
+    }
+
+    /// Ends one session (decision 0045): the engine closes it as RustDesk's own Disconnect
+    /// would, if that session is still the one with this id (its login time goes too). The
+    /// controller can connect again with the password.
+    func endSession(_ session: LiveSession) {
+        if let problem = engineProblem {
+            lastError = problem
+            return
+        }
+        let path = enginePath
+        settingsQueue.async {
+            let since = String(Int(session.since.timeIntervalSince1970))
+            let r = Self.runProcess(path, ["--close-session", String(session.id), since], timeout: 10, mergeStderr: true)
+            DispatchQueue.main.async {
+                if r.output.contains("Done!") {
+                    self.lastError = nil
+                } else {
+                    let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.lastError = r.failure ?? (detail.isEmpty ? "Could not end the session." : detail)
+                }
+                self.refresh()
+            }
+        }
     }
 
     private func processRunning() -> Bool { enginePid() != nil }
 
-    /// The engine as launchd runs it: the bundled binary with exactly `--server`.
+    /// The engine as launchd runs it: this bundle's binary with exactly `--server`.
     /// Anchored so that shells or scripts merely mentioning the name do not match.
-    private static let enginePattern = "/Contents/MacOS/rdmcd --server$"
+    private var enginePattern: String { enginePathPattern + " --server$" }
     /// Any engine, extra arguments or not, for counting them.
     private static let anyEnginePattern = "/MacOS/rdmcd --server"
 
-    private func enginePid() -> Int32? { enginePids(Self.enginePattern).first }
+    private func enginePid() -> Int32? { enginePids(enginePattern).first }
 
     /// This user's processes only: another account's engine is no concern of this app's.
     private func enginePids(_ pattern: String) -> [Int32] {
@@ -573,6 +656,7 @@ final class ServerController {
     /// Every 30 s, and as soon as the engine's configuration file changes: the engine
     /// rewrites it whenever a setting changes, whoever changed it.
     private func readHostOptionsIfDue(force: Bool = false) {
+        guard !uninstalled else { return }
         guard engineProblem == nil, !hostOptionsReading else { return }
         let modified = (try? FileManager.default.attributesOfItem(atPath: configPath))?[.modificationDate] as? Date
         let due = force || hostOptionsReadAt.map { Date().timeIntervalSince($0) > 30 } ?? true
@@ -850,6 +934,8 @@ final class ServerController {
             }
             ensureConfig()
             writeAgentPlist()
+            offerOpenAtLoginOnce()
+            notifier.requestAuthorizationIfUndecided()
             // Avoid a double bind of port 21118 / the IPC socket with the legacy
             // headless path (install-host.sh, label io.github.p-aq.rdmc.engine).
             runLaunchctl(["bootout", "\(guiDomain)/io.github.p-aq.rdmc.engine"])
@@ -898,17 +984,46 @@ final class ServerController {
     /// Who was connected stays in the engine's last rdmc-sessions.json once it
     /// stops; a stopped engine has no sessions, so the file goes with it.
     private func forgetSessions() {
+        // Its last word first, then whatever was still open ended now.
+        if let list = readSessionList() { track(list) }
+        report(tracker.stopped(at: Date()))
         try? FileManager.default.removeItem(atPath: sessionsPath)
     }
 
+    /// A read of the engine's file: notifications, and the window's Recent list.
+    private func track(_ list: (live: [LiveSession], ended: [LiveSession])) {
+        notifier.readStatusIfDue()
+        report(tracker.read(live: list.live, ended: list.ended, at: Date()))
+    }
+
+    private func report(_ changes: SessionTracker.Changes) {
+        notifier.tell(changes)
+        let ended = changes.before + changes.cameAndWent + changes.ended
+        guard !ended.isEmpty else { return }
+        // Newest first. Observed state, so not while the menu is open.
+        whenMenuClosed { [weak self] in
+            guard let self else { return }
+            let known = Set(self.recentSessions.map(\.key))
+            let new = ended.filter { !known.contains($0.key) }
+                .sorted { ($0.ended ?? $0.since) > ($1.ended ?? $1.since) }
+            if !new.isEmpty { self.recentSessions = Array((new + self.recentSessions).prefix(20)) }
+        }
+    }
+
     private var quitting = false
+    /// Set by the uninstaller: from then on the app writes no file or default back.
+    var uninstalled = false
 
     /// Plain-text trace for the quit/service paths: NSLog output is not reachable
     /// with `log show` over ssh, and the user can send this file with a bug report.
     func trace(_ line: String) {
         NSLog("[remotedisplay] %@", line)
+        // Once uninstalled, nothing is written back (decision 0045).
+        guard !uninstalled else { return }
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
         let path = logDir + "/app.log"
+        // At launch and as it grows: the app can run for months (decision 0045).
+        Self.rotateIfBig(path)
         let stamp = ISO8601DateFormatter().string(from: Date())
         if let h = FileHandle(forWritingAtPath: path) ?? { FileManager.default.createFile(atPath: path, contents: nil); return FileHandle(forWritingAtPath: path) }() {
             h.seekToEndOfFile(); h.write("\(stamp) \(line)\n".data(using: .utf8)!); h.closeFile()
@@ -931,26 +1046,34 @@ final class ServerController {
     private func writeAgentPlist() {
         try? FileManager.default.createDirectory(atPath: NSHomeDirectory() + "/Library/LaunchAgents", withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-        let plist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Label</key><string>\(Self.agentLabel)</string>
-            <key>AssociatedBundleIdentifiers</key><array><string>io.github.p-aq.rdmc.server</string></array>
-            <key>ProgramArguments</key>
-            <array>
-                <string>\(enginePath)</string>
-                <string>--server</string>
-            </array>
-            <key>RunAtLoad</key><true/>
-            <key>LimitLoadToSessionType</key><string>Aqua</string>
-            <key>StandardOutPath</key><string>\(logDir)/engine.log</string>
-            <key>StandardErrorPath</key><string>\(logDir)/engine.log</string>
-        </dict>
-        </plist>
-        """
-        try? plist.write(toFile: agentPlistPath, atomically: true, encoding: .utf8)
+        // Serialized, not text with the paths pasted in: a path with & or < stays a path
+        // (decision 0045).
+        guard let data = try? PropertyListSerialization.data(
+            fromPropertyList: Self.agentPlist(enginePath: enginePath, logDir: logDir),
+            format: .xml, options: 0)
+        else { return }
+        try? data.write(to: URL(fileURLWithPath: agentPlistPath), options: .atomic)
+    }
+
+    static func agentPlist(enginePath: String, logDir: String) -> [String: Any] {
+        [
+            "Label": agentLabel,
+            "AssociatedBundleIdentifiers": ["io.github.p-aq.rdmc.server"],
+            "ProgramArguments": [enginePath, "--server"],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua",
+            "StandardOutPath": logDir + "/engine.log",
+            "StandardErrorPath": logDir + "/engine.log",
+        ]
+    }
+
+    /// A log file past 1 MiB becomes `<name>.1` (one older copy), at each launch (0045).
+    static func rotateIfBig(_ path: String, max: Int = 1 << 20) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int ?? 0
+        guard size > max else { return }
+        let older = path + ".1"
+        try? FileManager.default.removeItem(atPath: older)
+        try? FileManager.default.moveItem(atPath: path, toPath: older)
     }
 
     /// Only a missing or empty file gets the template. Rewriting a file that didn't match a
@@ -965,26 +1088,40 @@ final class ServerController {
     }
 
     private func pkillEngine() {
-        pkill(Self.enginePattern)
+        pkill(enginePathPattern + " --server$")
         pkillHelpers()
     }
 
-    /// The engine spawns helper processes from the same bundle (`rdmcd
-    /// --cm-no-ui`, the connection manager, once a client has connected) that outlive it
-    /// when the service is stopped or the app quits. Left behind, they keep the bundle
-    /// "in use" (Finder refuses to replace the app) and hold the old version's code.
-    private static let helperPattern = "/Contents/MacOS/rdmcd --(cm|cm-no-ui)"
+    /// This bundle's engine and nothing else: its full path, as a pattern (decision 0045). The
+    /// path of another copy of the app, or a process that only mentions the name, doesn't match.
+    private var enginePathPattern: String { "^" + Self.posixEscaped(enginePath) }
+
+    /// `text` as a POSIX extended regex that matches only itself, for pgrep and pkill.
+    static func posixEscaped(_ text: String) -> String {
+        var out = ""
+        for ch in text {
+            if "\\.[]()*+?{}|^$".contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+
+    // The engine spawns helper processes from the same bundle (`rdmcd
+    // --cm-no-ui`, the connection manager, once a client has connected) that outlive it
+    // when the service is stopped or the app quits. Left behind, they keep the bundle
+    // "in use" (Finder refuses to replace the app) and hold the old version's code.
 
     private func pkillHelpers() {
         // The connection manager ignores SIGTERM (a 1.0.7 one survived two of them on
         // Sam's Mac); it has nothing to clean up, so SIGKILL it.
-        pkill(Self.helperPattern, signal: "-KILL")
+        pkill(enginePathPattern + " --(cm|cm-no-ui)( |$)", signal: "-KILL")
     }
 
+    /// This user's processes only (decision 0045).
     private func pkill(_ pattern: String, signal: String? = nil) {
         let k = Process()
         k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        k.arguments = (signal.map { [$0] } ?? []) + ["-f", pattern]
+        k.arguments = (signal.map { [$0] } ?? []) + ["-U", "\(getuid())", "-f", pattern]
         k.standardError = Pipe()
         try? k.run(); k.waitUntilExit()
     }
@@ -1001,7 +1138,11 @@ final class ServerController {
 
     // MARK: - Update check
 
+    /// One GET of this fork's latest release from api.github.com, with the app's version in
+    /// the User-Agent and nothing else of this Mac; GitHub sees the address it comes from. It
+    /// downloads and installs nothing. Off with the switch in the window (decision 0045).
     func checkForUpdate() {
+        guard updateCheckEnabled, !uninstalled else { return }
         var req = URLRequest(url: Self.releasesAPI)
         req.timeoutInterval = 10
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -1013,7 +1154,10 @@ final class ServerController {
                   var tag = json["tag_name"] as? String else { return }
             if tag.hasPrefix("v") { tag.removeFirst() }
             let newer = Self.isNewer(tag, than: current)
-            DispatchQueue.main.async { self?.updateAvailable = newer ? tag : nil }
+            DispatchQueue.main.async {
+                guard let self, self.updateCheckEnabled else { return }
+                self.updateAvailable = newer ? tag : nil
+            }
         }.resume()
     }
 
@@ -1077,6 +1221,23 @@ final class ServerController {
     }
 
     // MARK: - Open at login
+
+    /// The LaunchAgent starts the engine at every login, whether or not this app opens then;
+    /// without the app no icon shows that the service listens or who is connected. So the
+    /// first time the service is turned on the app opens at login too, once: an owner who
+    /// turns that off later keeps it off, and the window then says what it means (0045).
+    private func offerOpenAtLoginOnce() {
+        let key = "openAtLoginOffered"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        guard SMAppService.mainApp.status == .notRegistered else { return }
+        do {
+            try SMAppService.mainApp.register()
+            trace("open at login turned on with the service")
+        } catch {
+            trace("open at login not turned on: \(error.localizedDescription)")
+        }
+    }
 
     func setLaunchAtLogin(_ on: Bool) {
         do {

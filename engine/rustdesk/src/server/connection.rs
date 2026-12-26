@@ -716,7 +716,8 @@ impl Connection<'_> {
             voice_calling: false,
             audio_gate: Default::default(),
             device_forward: super::device_forward::Forwards::new(id),
-            session_name: super::session_names::SessionName::new(id, addr),
+            // Its channel from the connection manager: the server app's End uses it (0045).
+            session_name: super::session_names::SessionName::new(id, addr, tx_from_cm.clone()),
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -1376,7 +1377,13 @@ impl Connection<'_> {
             try_stop_record_cursor_pos();
         }
         conn.on_close("End", true).await;
-        log::info!("#{} connection loop exited", id);
+        // remotedisplay: at debug for a peer that never logged in, which anyone can make
+        // (decision 0045); a session's end stays in the log.
+        if conn.authorized {
+            log::info!("#{} connection loop exited", id);
+        } else {
+            log::debug!("#{} connection loop exited", id);
+        }
         let close_timeout = if conn.sent_final_message {
             peer_close_timeout(conn.stream, is_kcp, manual_disconnect, conn.authorized)
         } else {
@@ -2045,8 +2052,10 @@ impl Connection<'_> {
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
-        // remotedisplay: the server app names this controller from now on (session_names.rs).
-        self.session_name.logged_in(&self.lr.my_name);
+        // remotedisplay: the server app names this controller, and says what it can do, from
+        // now on (session_names.rs, decision 0045).
+        self.session_name
+            .logged_in(&self.lr.my_name, self.session_kind());
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
@@ -2198,7 +2207,7 @@ impl Connection<'_> {
         platform_additions.extend(self.device_forward.capabilities(&self.lr.my_name));
         // remotedisplay: whether the controller can hear this Mac's sound, for its
         // Devices menu (decision 0028).
-        #[cfg(all(target_os = "macos", feature = "screencapturekit"))]
+        #[cfg(target_os = "macos")]
         platform_additions.insert(
             "rd_host_sound".into(),
             json!(super::audio_service::host_sound_status()),
@@ -2465,6 +2474,27 @@ impl Connection<'_> {
     }
 
     #[inline]
+    /// remotedisplay: what this session can do, for the server app (decision 0045). A screen
+    /// session without the keyboard is "view".
+    fn session_kind(&self) -> super::session_names::Kind {
+        use super::session_names::Kind;
+        if self.file_transfer.is_some() {
+            Kind::FileTransfer
+        } else if self.is_port_forward() {
+            Kind::PortForward
+        } else if self.view_camera {
+            Kind::ViewCamera
+        } else if self.terminal {
+            Kind::Terminal
+        } else if self.keyboard
+            && Self::is_permission_enabled_locally(keys::OPTION_ENABLE_KEYBOARD)
+        {
+            Kind::Control
+        } else {
+            Kind::View
+        }
+    }
+
     fn is_port_forward(&self) -> bool {
         self.port_forward_socket.is_some() || self.port_forward_mux.is_some()
     }
@@ -5739,7 +5769,12 @@ impl Connection<'_> {
         // We can add a (Vec<conn_id>, input device) to avoid this.
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
-        log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        // remotedisplay: at debug for a peer that never logged in (decision 0045).
+        if self.authorized {
+            log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        } else {
+            log::debug!("#{} Connection closed: {}", self.inner.id(), reason);
+        }
         // remotedisplay: or the host's own switch, as the last session ends (decision 0042).
         if (lock && self.lock_after_session_end
             || crate::host_policy::lock_after_last_session(self.inner.id()))

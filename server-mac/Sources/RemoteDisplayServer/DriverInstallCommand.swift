@@ -25,12 +25,52 @@ enum DriverInstallCommand {
     }()
 
     /// What the driver's signature must say: its identifier and, in a build signed by a
-    /// team, that team (the Makefile signs the driver with the app's identity). An ad-hoc
-    /// build has no team to pin, so there the check only shows the driver is whole.
-    static func requirement(identifier: String, team: String?) -> String {
+    /// team, that team (the Makefile signs the driver with the app's identity). An ad hoc build
+    /// has no team to pin, so there it must be the very driver this build ships: one of the
+    /// code directory hashes (one per architecture) the Makefile wrote into the app's Info.plist
+    /// (decision 0045). With neither, nil: nothing is installed.
+    static func requirement(identifier: String, team: String?, cdhashes: [String]?) -> String? {
         let id = "=identifier \"\(identifier)\""
-        guard let team else { return id }
-        return id + " and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        if let team {
+            return id + " and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        }
+        guard let cdhashes, !cdhashes.isEmpty,
+              cdhashes.allSatisfy({ $0.count == 40 && $0.allSatisfy(\.isHexDigit) })
+        else { return nil }
+        return id + " and (" + cdhashes.map { "cdhash H\"\($0)\"" }.joined(separator: " or ") + ")"
+    }
+
+    /// The Info.plist key the Makefile writes in an ad hoc build.
+    static let driverPinKey = "RDMicrophoneDriverCDHashes"
+
+    /// In an ad hoc build, the driver's code directory hashes from this app's Info.plist, read
+    /// at launch and only if the bundle on disk is still the code that is running: its seal
+    /// covers Info.plist, so a bundle changed since launch, or changed and launched without its
+    /// signature, gives nil. A whole bundle replaced and re-signed before launch is new code,
+    /// with none of this one's privacy permissions; nothing in a bundle the user can write
+    /// guards against that (decision 0045).
+    static let adHocDriverPin: [String]? = {
+        guard ownTeam == nil, let hashes = Bundle.main.object(forInfoDictionaryKey: driverPinKey) as? [String],
+              bundleIsRunningCode() else { return nil }
+        return hashes.map { $0.lowercased() }
+    }()
+
+    /// The app bundle on disk is whole and is the code running now.
+    private static func bundleIsRunningCode() -> Bool {
+        var me: SecCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+              SecCodeCopySigningInformation(unsafeBitCast(me, to: SecStaticCode.self), [], &info) == errSecSuccess,
+              let unique = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+        else { return false }
+        let hex = unique.map { String(format: "%02x", $0) }.joined()
+        var onDisk: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &onDisk) == errSecSuccess, let onDisk,
+              SecRequirementCreateWithString("cdhash H\"\(hex)\"" as CFString, [], &requirement) == errSecSuccess
+        else { return false }
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode)
+        return SecStaticCodeCheckValidity(onDisk, flags, requirement) == errSecSuccess
     }
 
     /// `staging` is a folder on `destination`'s volume that only root can write, outside

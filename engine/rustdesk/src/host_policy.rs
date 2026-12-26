@@ -192,6 +192,53 @@ pub fn cli_set_host_option(args: &[String]) {
     }
 }
 
+/// `rdmcd --close-session <id>`: the server app's End for one session (decision 0045). The
+/// running `--server` ends it as the connection manager's Disconnect would.
+pub fn cli_close_session(args: &[String]) {
+    // `<id> <since>` from the server app; `<id>` alone by hand.
+    let payload = match args {
+        [_, id] => id.to_owned(),
+        [_, id, since] => format!("{id} {since}"),
+        _ => {
+            println!("close-session failed: use --close-session <id> [<since>]");
+            return;
+        }
+    };
+    match ask_running_to(IPC_CLOSE_SESSION, payload) {
+        Asked::Answer(Ok(())) => println!("Done!"),
+        Asked::Answer(Err(err)) => println!("close-session failed: {err}"),
+        Asked::Refused => println!("close-session failed: {REFUSED}"),
+        Asked::Off => println!("close-session failed: the service is off, so no one is connected"),
+    }
+}
+
+/// In the running `--server`: ends the logged-in session `payload` names, `<id>` or
+/// `<id> <since>` (the session's login time, which an id reused after a restart lacks).
+fn close_session(payload: &str) -> Result<(), String> {
+    let mut words = payload.split_whitespace();
+    let id: i32 = words
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| format!("{payload:?} is not a session id"))?;
+    let since = match words.next() {
+        Some(since) => Some(
+            since
+                .parse::<u64>()
+                .map_err(|_| format!("{since:?} is not a login time"))?,
+        ),
+        None => None,
+    };
+    if words.next().is_some() {
+        return Err(format!("{payload:?} is not a session id"));
+    }
+    if crate::server::session_names::close(id, since) {
+        log::info!("host policy: session {id} ended from the server app (decision 0045)");
+        Ok(())
+    } else {
+        Err(format!("no logged-in session has id {id}; it may have ended already"))
+    }
+}
+
 /// While the service is off: the owner check here, then the file.
 fn set_host_option_in_file(key: &str, value: &str) -> Result<(), String> {
     let mut options = Config::get_options();
@@ -368,6 +415,9 @@ const NOT_CONFIRMED: &str = "macOS didn't confirm this Mac's owner";
 /// password (or none, for macOS's owner check), and one server app setting (decision 0044).
 pub(crate) const IPC_SET_PASSWORD: &str = "rdmc-set-permanent-password";
 pub(crate) const IPC_SET_HOST_OPTION: &str = "rdmc-set-host-option";
+/// Ends one logged-in session, by the id rdmc-sessions.json gives it (decision 0045). No owner
+/// check: it only takes access away.
+pub(crate) const IPC_CLOSE_SESSION: &str = "rdmc-close-session";
 /// "Y" once a password was set through the engine's own check, which needs PASSWORD_MIN_CHARS:
 /// the server app suggests a longer password while it isn't.
 const STRONG_PASSWORD: &str = "rd-password-strong";
@@ -455,6 +505,11 @@ pub(crate) async fn guard_ipc(data: &crate::ipc::Data, stream: &mut crate::ipc::
         }
         Data::Config((name, Some(payload))) if name == IPC_SET_HOST_OPTION => {
             let result = set_host_option_running(payload).await;
+            reply(stream, name, result).await;
+            true
+        }
+        Data::Config((name, Some(payload))) if name == IPC_CLOSE_SESSION => {
+            let result = close_session(payload);
             reply(stream, name, result).await;
             true
         }
@@ -1124,5 +1179,18 @@ mod tests {
         assert!(new_password_problem("twelve-chars").is_none());
         // Characters, not bytes.
         assert!(new_password_problem("ééééééééééé").is_some());
+    }
+
+    #[test]
+    fn close_session_takes_an_id_and_maybe_its_login_time() {
+        // No session is logged in in a test: each well-formed request finds none.
+        let none = "no logged-in session has id 7; it may have ended already";
+        assert_eq!(close_session("7").unwrap_err(), none);
+        assert_eq!(close_session(" 7 1798227725 ").unwrap_err(), none);
+        assert_eq!(close_session("abc").unwrap_err(), "\"abc\" is not a session id");
+        assert_eq!(close_session("").unwrap_err(), "\"\" is not a session id");
+        assert_eq!(close_session("7 soon").unwrap_err(), "\"soon\" is not a login time");
+        assert_eq!(close_session("7 -1").unwrap_err(), "\"-1\" is not a login time");
+        assert_eq!(close_session("7 1 2").unwrap_err(), "\"7 1 2\" is not a session id");
     }
 }

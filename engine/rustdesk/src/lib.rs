@@ -16,6 +16,9 @@ pub use self::server::*;
 mod client;
 // remotedisplay: encrypted, host-authenticated direct sessions (decision 0041)
 mod host_key;
+// remotedisplay: the host's log files beyond hbb_common's logger (decision 0045)
+#[cfg(all(target_os = "macos", not(feature = "flutter")))]
+mod log_files;
 // remotedisplay: the host's policy and the owner's settings (decision 0042)
 #[cfg(not(target_os = "ios"))]
 mod host_policy;

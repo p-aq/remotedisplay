@@ -20,9 +20,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Launch Services takes the engine for this app (it runs from Contents/MacOS with the
         // app's identity, decision 0034), so opening the app while it runs can reach the
         // engine instead; the engine passes it on with this notification.
+        // Only the request of this bundle's engine, whose object is this bundle's path (0045):
+        // another copy of the app, or a program that names no bundle, opens nothing here. Any
+        // program of this user can still name it; all it does is show this window.
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(showWindowRequested(_:)), name: Self.showWindowRequest,
-            object: nil, suspensionBehavior: .deliverImmediately)
+            object: Bundle.main.bundlePath, suspensionBehavior: .deliverImmediately)
         controller.start()
         // Launched by the user (Finder, Dock, Spotlight, `open`): show the window — that is
         // what opening an app means. Launched as a login item: stay in the menu bar, unless
@@ -85,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static let showWindowRequest = Notification.Name("io.github.p-aq.rdmc.server.showWindow")
 
     @objc private func showWindowRequested(_ note: Notification) {
+        guard note.object as? String == Bundle.main.bundlePath else { return }
         showMainWindow()
     }
 

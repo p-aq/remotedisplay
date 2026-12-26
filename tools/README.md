@@ -40,8 +40,11 @@ export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $SDKROOT"
 $VCPKG_ROOT/vcpkg install --x-install-root=$VCPKG_ROOT/installed   # only the first time
 cargo build --release
 
-# 3. SIGN with a stable certificate BEFORE granting permissions (see below) and install:
-bash ~/dev/rustdesk/remotedisplay/mac/install-host.sh <password>
+# 3. SIGN with a stable certificate BEFORE granting permissions (see below) and install.
+#    It asks for the password on the terminal (never an argument), keeps an existing
+#    configuration, and signs the engine with the hardened runtime (decision 0045):
+bash ~/dev/remotedisplay/tools/mac/install-host.sh
+# Remove it again with: bash ~/dev/remotedisplay/tools/mac/uninstall.sh --server
 ```
 
 ### The permissions (TCC) trap — lesson learned
@@ -94,6 +97,8 @@ export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $SDKROOT"
 # from engine/rustdesk/
 $VCPKG_ROOT/vcpkg install --x-install-root=$VCPKG_ROOT/installed --clean-buildtrees-after-build
 cargo build --locked --release --features hwcodec --bin rustdesk
+# Without screencapturekit (it needs full Xcode, below) this engine sends no host sound;
+# it never sends the microphone instead (decision 0045).
 ```
 
 Results: vcpkg builds aom, ffmpeg 7.1, libjpeg-turbo, libvpx, libyuv, opus and its helper

@@ -969,10 +969,12 @@ static NSString *RDAppProgram() {
          [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle.bundleIdentifier]) {
         if ([app.executableURL.path isEqualToString:program]) {
             NSLog(@"remotedisplay: reopen: the app runs, asking it to show its window");
-            // A notification, not an Apple event: that would need Automation permission.
+            // A notification, not an Apple event: that would need Automation permission. Its
+            // object is this bundle's path: only the app of this bundle shows its window, not
+            // another copy's (decision 0045).
             [[NSDistributedNotificationCenter defaultCenter]
                 postNotificationName:@"io.github.p-aq.rdmc.server.showWindow"
-                              object:nil
+                              object:bundle.bundlePath
                             userInfo:nil
                   deliverImmediately:YES];
             return;

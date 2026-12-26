@@ -42,6 +42,7 @@ struct StatusMenu: View {
         Toggle("Open at Login", isOn: Binding(
             get: { c.launchAtLogin }, set: { c.setLaunchAtLogin($0) }))
         Divider()
+        Button("Uninstall Remote Display MC Server…") { AppDelegate.shared?.controller.uninstall() }
         Button("Quit Remote Display MC Server") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
         Divider()
