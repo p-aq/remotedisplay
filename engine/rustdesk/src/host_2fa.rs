@@ -90,9 +90,9 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 
 /// The time step of the last code accepted, by the digest of its key. An entry goes once its
-/// step has left the window, when it can refuse nothing any more.
-type Used = BTreeMap<[u8; 32], u64>;
-static LAST_USED: Mutex<Used> = Mutex::new(BTreeMap::new());
+/// step has left the window, when it can refuse nothing any more. (No type alias for it: the
+/// Flutter bridge's generator, cbindgen 0.24, can't mangle an array type parameter.)
+static LAST_USED: Mutex<BTreeMap<[u8; 32], u64>> = Mutex::new(BTreeMap::new());
 
 fn new_totp(info: &TOTPInfo) -> Result<TOTP, String> {
     TOTP::new(
@@ -299,7 +299,7 @@ fn still_in_use(kept: Option<&Key>, totp: &TOTP) -> bool {
     }
 }
 
-fn accept(totp: &TOTP, code: &str, time: u64, used: &mut Used) -> bool {
+fn accept(totp: &TOTP, code: &str, time: u64, used: &mut BTreeMap<[u8; 32], u64>) -> bool {
     let Some(step) = matching_step(totp, code, time) else {
         return false;
     };
@@ -460,7 +460,7 @@ mod running {
                 state.pending = None;
                 return Err("the set-up waited too long; start it again".to_owned());
             }
-            let mut used = Used::new();
+            let mut used = BTreeMap::new();
             if !accept(&pending.totp, code, now_secs(), &mut used) {
                 pending.wrong += 1;
                 if pending.wrong >= PENDING_TRIES {
@@ -600,7 +600,7 @@ mod tests {
     fn a_code_is_accepted_once() {
         let totp = key();
         let t = 1_800_000_000;
-        let mut last = Used::new();
+        let mut last = BTreeMap::new();
         let code = totp.generate(t);
         assert!(accept(&totp, &code, t, &mut last));
         assert!(!accept(&totp, &code, t, &mut last), "the same code twice");
@@ -619,11 +619,11 @@ mod tests {
     fn codes_within_a_step_of_the_clock() {
         let totp = key();
         let t = 1_800_000_000;
-        let mut last = Used::new();
+        let mut last = BTreeMap::new();
         assert!(accept(&totp, &totp.generate(t - STEP), t, &mut last));
-        let mut last = Used::new();
+        let mut last = BTreeMap::new();
         assert!(accept(&totp, &totp.generate(t + STEP), t, &mut last));
-        let mut last = Used::new();
+        let mut last = BTreeMap::new();
         assert!(!accept(&totp, &totp.generate(t + 3 * STEP), t, &mut last));
         assert!(!accept(&totp, &totp.generate(t - 3 * STEP), t, &mut last));
         assert!(!accept(&totp, "", t, &mut last));
@@ -641,7 +641,7 @@ mod tests {
         })
         .unwrap();
         let t = 1_800_000_000;
-        let mut last = Used::new();
+        let mut last = BTreeMap::new();
         assert!(accept(&a, &a.generate(t), t, &mut last));
         assert!(accept(&b, &b.generate(t), t, &mut last));
         // One key's code doesn't clear the other's record.

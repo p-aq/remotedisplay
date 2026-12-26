@@ -310,6 +310,9 @@ renaming a job means updating the ruleset.
   option moved into the keychain, and a code, *Trust this device*, the used code refused again
   and the token all worked. With the service off, turning trusted devices off and on again
   (the second step in the file, as an owner's check would) left the old token needing the code.
+- Found by CI on this change: the first per-key fix named its map with a type alias, on which
+  the Flutter bridge's generator (cbindgen 0.24) panics, so the controller couldn't have been
+  built. The alias is gone, and the generator runs here and in CI.
 - Not tested here: the sheet and the section on screen (the screen was locked), the owner check
   answered (so no key replaced or turned off while a login waits), a real authenticator app, and
   the controller's code dialog. They are in the round at the Macs.
