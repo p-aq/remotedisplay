@@ -26,6 +26,8 @@ ignore = [
   { id = "RUSTSEC-2026-0009", reason = "time 0.3 (rcgen, x509-parser via webrtc): not on a peer's input in serverless mode" },
   { id = "RUSTSEC-2026-0403", reason = "zstd-safe 7.1: the streaming write decoder; hbb_common's decompress uses the read decoder" },
   { id = "RUSTSEC-2026-0410", reason = "zstd-sys 2.0: the WebAssembly allocator shim only" },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.31 via plist via os-version, a build-dependency: at build time it reads the build Mac's own SystemVersion.plist; nothing it parses comes from a peer" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.31 as above: build time only, the build Mac's own plist" },
   { id = "RUSTSEC-2024-0013", reason = "libgit2-sys: build time only (keepawake's build script through shadow-rs and git2), not in the binaries" },
   { id = "RUSTSEC-2026-0418", reason = "libz-sys: build script environment, build time only (as libgit2-sys)" },
 ]

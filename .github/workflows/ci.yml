@@ -45,9 +45,10 @@ jobs:
         run: |
           command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq shellcheck; }
           shellcheck --version
-          # Warnings and errors; style notes are left to the author.
-          git ls-files -z 'tools/*.sh' 'tools/**/*.sh' 'release/*.sh' 'engine/*.sh' \
-              'server-mac/*.sh' 'client/*.sh' \
+          # The fork's own scripts (not upstream's under engine/rustdesk, nor the test harnesses
+          # under docs/tests); warnings and errors, style notes are left to the author.
+          git ls-files -z ':(glob)tools/**/*.sh' ':(glob)release/*.sh' ':(glob)engine/*.sh' \
+              ':(glob)server-mac/*.sh' ':(glob)client/*.sh' \
             | xargs -0 shellcheck --severity=warning --external-sources
 
   engine:
