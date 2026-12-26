@@ -93,17 +93,19 @@ NOT committed, as upstream: generate it with `flutter_rust_bridge_codegen` 1.80.
 
 ## What is ours (delta summary)
 
-`bash engine/diff.sh --stat` as of 2026-12-26: **88 files (+15,870/−293) on top of upstream
-1.5.5** (`c8fcee5`), plus 4 files of `libs/hbb_common` (+622/−16) on top of hbb_common@4aa4ed2
-and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 94 files. Deleting `.gitmodules`, one
-of the 88 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
+`bash engine/diff.sh --stat` as of 2026-12-26: **92 files (+16,786/−302) on top of upstream
+1.5.5** (`c8fcee5`), plus 4 files of `libs/hbb_common` (+642/−16) on top of hbb_common@4aa4ed2
+and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 98 files. Deleting `.gitmodules`, one
+of the 92 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
 itself. Before the 1.5.5 sync the same diff against 1.5.1~11 was 85 files; the one more at
 the sync was `src/ipc/auth.rs`, and decision 0043 accounts for each line that differs
 between the two. Decision 0044 added `src/platform/macos_code_identity.mm`,
 `src/platform/macos_identity.rs`, `src/ui_cm_interface.rs`, `src/whiteboard/server.rs` and
 `libs/hbb_common/src/config/secret_store.rs`. Decision 0045 added `src/log_files.rs` and
 `libs/hbb_common/src/lib.rs` (86 and 3 files before it), decision 0046
-`src/controller_settings.rs`; decision 0047 added none. The table below covers every file.
+`src/controller_settings.rs`; decision 0047 added none; decision 0048 `src/host_2fa.rs`,
+`src/trusted_devices/config.rs`, `src/trusted_devices/host.rs` and
+`src/server/connection/trusted_devices.rs` (88 before it). The table below covers every file.
 
 | Area | What |
 |---|---|
@@ -119,7 +121,8 @@ between the two. Decision 0044 added `src/platform/macos_code_identity.mm`,
 | `libs/scrap/src/common/hwcodec.rs`, `libs/scrap/src/common/codec.rs` | FFmpeg's software HEVC decoder runs on one thread (its slice threads deadlocked on the VideoToolbox encoder's WPP entry points); in serverless mode the Auto codec is VP9, not AV1, and the codec check's result is also stored in the config folder (`src/ipc.rs`) (`HOOKS.md` E24) |
 | `src/server/connection.rs` (chat), `src/ipc.rs` (virtual monitor) | chat messages from a controller are ignored; the menu-bar app can switch the host's virtual monitor over IPC |
 | `res/vcpkg/libvpx/portfile.cmake` | libvpx's port passes the triplet's flags (`-ffile-prefix-map`) on macOS (decision 0040) |
-| `src/lib.rs` | the fork's modules declared (`host_key`, `host_policy`, `log_files`, `controller_settings`) |
+| `src/lib.rs` | the fork's modules declared (`host_key`, `host_policy`, `log_files`, `controller_settings`, `host_2fa`) |
+| `src/host_2fa.rs`, `src/auth_2fa.rs`, `src/server/connection.rs`, `src/trusted_devices/config.rs`, `src/trusted_devices/host.rs`, `src/server/connection/trusted_devices.rs`, `src/host_policy.rs`, `src/core_main.rs`, `libs/hbb_common/src/config/secret_store.rs`, `src/platform/macos_identity.rs` | two-factor login on the Mac host: the key in the login Keychain, the `--two-factor` set-up through the running engine, each code once, failing closed where it was on; trusted devices with the host-key-bound proof and the Keychain password (`HOOKS.md` E28, decision 0048) |
 | `src/controller_settings.rs`, `src/client.rs`, `src/flutter.rs`, `src/lan.rs`, `flutter/lib/common.dart` | the controller's Settings and links: the network scan's switch and its lighter default (own /24 on a /22 or /23, 32 connections), the session's clipboard state (from the setting, kept over peer-file reloads), a command-line password that leaves the saved one alone (`rd-remember` = `K`), and rdmc:// links and launch arguments handed to `client/` to confirm, logged without their query (`HOOKS.md` #12, E27, decision 0046) |
 | `src/trusted_devices/client.rs` | `PeerInfoSerde` built with `..Default::default()`, since it doesn't know our `machine_id` (decision 0030) |
 | `src/` | serverless (rendezvous → 127.0.0.1), headless CM `--cm-no-ui`, active LAN + Tailscale discovery (`lan.rs`: pong keeps the host's engine id, advertises its Tailscale addresses, per-run tally for the client), host identity in the login response (`server/connection.rs`: `machine_id` + `addrs`) and its filing under every advertised address on the client (`client.rs` `spread_identity`; `trusted_devices/client.rs` leaves `machine_id` empty since 1.5), `load_lan_peers` event with the discovery tally (`flutter_ffi.rs`), no tray in non-flutter builds, no chat / update check |

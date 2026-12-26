@@ -15,6 +15,11 @@ struct MainWindowView: View {
     @State private var saving = false
     @State private var copied: String?
     @State private var confirmRemove = false
+    @State private var showTwoFactorSheet = false
+    @State private var twoFactorReplacing = false
+    @State private var confirmTwoFactorOff = false
+    @State private var twoFactorWorking = false
+    @State private var twoFactorMsg = ""
 
     var body: some View {
         Form {
@@ -24,6 +29,7 @@ struct MainWindowView: View {
             sessionsSection
             recentSection
             accessSection
+            twoFactorSection
             powersSection
             sessionEndSection
             settingsSection
@@ -32,6 +38,9 @@ struct MainWindowView: View {
         .formStyle(.grouped)
         .frame(width: 560, height: 700)
         .sheet(isPresented: $showPasswordSheet) { passwordSheet }
+        .sheet(isPresented: $showTwoFactorSheet) {
+            TwoFactorSheet(isPresented: $showTwoFactorSheet, replacing: twoFactorReplacing)
+        }
     }
 
     // MARK: - Status
@@ -478,6 +487,93 @@ struct MainWindowView: View {
             Text(c.customWhitelist != nil
                  ? "Only the addresses in the IP whitelist, which was written in the configuration by hand, can connect. To change it, turn the service off, then edit the configuration."
                  : "Tailscale only: a device can connect only from Tailscale's address ranges (100.64.0.0/10 and fd7a:115c:a1e0::/48); any other address is turned away before it learns anything, and gets no reply to discovery. A session already open stays open.")
+        }
+    }
+
+    // MARK: - Two-factor login (decision 0048)
+
+    private var twoFactorSection: some View {
+        Section {
+            HStack {
+                Text("Two-factor login")
+                Spacer()
+                Text(c.twoFactor == nil ? "" : c.twoFactor == "unreadable" ? "Key unreadable"
+                     : c.twoFactorOn ? "On" : "Off")
+                    .foregroundStyle(c.twoFactor == "unreadable" ? Color.red : Color.secondary)
+                if c.twoFactorOn {
+                    Button("Turn Off…") { confirmTwoFactorOff = true }.controlSize(.small)
+                        .disabled(twoFactorWorking)
+                    Button("Set Up Again…") { openTwoFactorSheet(replacing: true) }.controlSize(.small)
+                        .disabled(twoFactorWorking)
+                } else {
+                    Button("Set Up…") { openTwoFactorSheet(replacing: false) }.controlSize(.small)
+                        .disabled(c.twoFactor == nil || twoFactorWorking)
+                }
+            }
+            .confirmationDialog("Turn off two-factor login?", isPresented: $confirmTwoFactorOff,
+                                titleVisibility: .visible) {
+                Button("Turn Off", role: .destructive) { turnOffTwoFactor() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("macOS asks for Touch ID or this Mac's login password first. Devices then connect with the password alone, and trusted devices are forgotten.")
+            }
+            if c.twoFactor == "unreadable" {
+                Label("The key in the login Keychain is gone or couldn't be read, so no code works and no device can log in. Set it up again, or turn it off.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5)).foregroundStyle(.red)
+            }
+            if c.twoFactorOn {
+                hostToggle("Devices can be trusted for 90 days", "enable-trusted-devices")
+                let trusted = c.trustedControllers
+                if !trusted.isEmpty {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Trusted devices")
+                        Spacer()
+                        Text(trusted.joined(separator: ", ")).foregroundStyle(.secondary)
+                            .lineLimit(2).multilineTextAlignment(.trailing)
+                        Button("Forget All") { forgetTrustedControllers() }.controlSize(.small)
+                            .disabled(twoFactorWorking)
+                    }
+                }
+            }
+            if twoFactorWorking {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(twoFactorMsg).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if !twoFactorMsg.isEmpty {
+                Text(twoFactorMsg).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Two-factor login")
+        } footer: {
+            Text(c.twoFactorOn
+                 ? "A device that connects needs the password and the 6-digit code from your authenticator app. A trusted device skips the code for 90 days, until you forget it, or until the password or the key changes; it still needs the password."
+                 : "Adds a 6-digit code from an authenticator app, such as the Passwords app on your iPhone, to the password: someone who learns the password still can't connect. The key stays in this Mac's login Keychain.")
+        }
+    }
+
+    private func openTwoFactorSheet(replacing: Bool) {
+        twoFactorMsg = ""
+        twoFactorReplacing = replacing
+        showTwoFactorSheet = true
+    }
+
+    private func turnOffTwoFactor() {
+        twoFactorWorking = true
+        twoFactorMsg = "Confirm with Touch ID or this Mac's login password…"
+        c.turnOffTwoFactor { error in
+            twoFactorWorking = false
+            twoFactorMsg = error ?? ""
+        }
+    }
+
+    private func forgetTrustedControllers() {
+        twoFactorWorking = true
+        twoFactorMsg = "Forgetting…"
+        c.forgetTrustedControllers { error in
+            twoFactorWorking = false
+            twoFactorMsg = error ?? ""
         }
     }
 

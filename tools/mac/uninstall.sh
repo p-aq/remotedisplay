@@ -4,7 +4,7 @@
 # Usage: uninstall.sh [--server] [--controller] [--dry-run] [--yes] [--app PATH]
 #                     [--controller-app PATH] [--no-sudo]
 #   --server         Remote Display MC Server (the host): its engine, LaunchAgent, logs, status
-#                    files, settings, Keychain item and, with sudo, its microphone driver.
+#                    files, settings, Keychain items and, with sudo, its microphone driver.
 #   --controller     Remote Display MC (the controller): its settings, caches, saved passwords.
 #                    Neither flag: both.
 #   --dry-run        List what would be removed and what is left for you; change nothing.
@@ -161,6 +161,7 @@ if [ "$SERVER" = 1 ]; then
   done
   add_path "$HOME/.local/share/rdmc"
   keychain_item "Remote Display MC Server" permanent-password
+  keychain_item "Remote Display MC Server" two-factor  # decision 0048
   [ "$FROM_APP" = 0 ] && DEFAULTS+=("$SERVER_DEFAULTS")
   if [ -d "$DRIVER" ]; then
     id_now="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$DRIVER/Contents/Info.plist" 2>/dev/null)"
@@ -207,6 +208,16 @@ elif other_engine; then
   # Another copy's engine would lose its settings and its socket.
   stays="an engine of another copy of the server runs"
 fi
+# The server's key goes with its Keychain item; if the shared settings stay for the controller,
+# so would the mark that two-factor login was on, and a server installed again would let no
+# device in until it was turned off (decision 0048). Not while another copy's engine runs: it
+# shares the item, and with the mark kept it fails closed rather than starting with it off.
+MARKER=""
+SHARED_SETTINGS="$SHARED_PREFS/RemoteDisplayMC2.toml"
+if [ "$SERVER" = 1 ] && [ -n "$stays" ] && ! other_engine \
+    && grep -q "^rd-two-factor = " "$SHARED_SETTINGS" 2>/dev/null; then
+  MARKER="$SHARED_SETTINGS"
+fi
 for p in "${SHARED[@]}"; do
   [ -e "$p" ] || [ -L "$p" ] || continue
   if [ -n "$stays" ]; then
@@ -228,6 +239,7 @@ for d in "${DEFAULTS[@]+"${DEFAULTS[@]}"}"; do
   [ -f "$HOME/Library/Preferences/$d.plist" ] && echo "$verb remove: the $d settings"
 done
 [ "$SUDO_DRIVER" = 1 ] && echo "$verb remove (with sudo): $DRIVER, then restart coreaudiod"
+[ -n "$MARKER" ] && echo "$verb remove: the server's two-factor mark (rd-two-factor) from $MARKER"
 for l in "${LEFT[@]+"${LEFT[@]}"}"; do echo "left for you: $l"; done
 [ "$DRY" = 1 ] && exit 0
 
@@ -267,6 +279,13 @@ done
 for p in "${REMOVE[@]+"${REMOVE[@]}"}"; do
   if rm -rf "$p" 2>/dev/null && [ ! -e "$p" ]; then echo "removed: $p"; else echo "NOT removed: $p" >&2; status=1; fi
 done
+if [ -n "$MARKER" ]; then
+  if sed -i '' '/^rd-two-factor = /d' "$MARKER" && ! grep -q "^rd-two-factor = " "$MARKER"; then
+    echo "removed: the server's two-factor mark from $MARKER"
+  else
+    echo "NOT removed: the server's two-factor mark from $MARKER" >&2; status=1
+  fi
+fi
 if [ "$SUDO_DRIVER" = 1 ]; then
   echo "Removing Remote Display Microphone needs an administrator: sudo asks for your password."
   if sudo rm -rf "$DRIVER" && sudo killall coreaudiod 2>/dev/null; [ ! -e "$DRIVER" ]; then

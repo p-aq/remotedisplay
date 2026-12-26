@@ -175,7 +175,10 @@ fn build(
     on_disk: bool,
 ) -> ResultType<Snapshot> {
     let (h1, salt) = normalize(password, on_disk);
-    let totp = options.get("2fa").cloned().unwrap_or_default();
+    // remotedisplay: rdmcd --server's key is in the login Keychain, not in the options
+    // (decision 0048).
+    let totp = crate::host_2fa::scope_value()
+        .unwrap_or_else(|| options.get("2fa").cloned().unwrap_or_default());
     let enabled = config::option2bool(
         keys::OPTION_ENABLE_TRUSTED_DEVICES,
         options
@@ -198,10 +201,17 @@ fn build(
 pub fn snapshot() -> ResultType<Snapshot> {
     let current = build(password(&Config::get())?, Config::get_options(), false)?;
     let stored_options: Options = read(&Config2::file())?;
+    // remotedisplay: rdmcd --server keeps the password in the login Keychain and the file holds
+    // none (decision 0044): the one in memory is the stored one (decision 0048).
+    let (stored_password, on_disk) = if hbb_common::config::secret_store::keeps_host_secrets() {
+        (password(&Config::get())?, false)
+    } else {
+        (read(&Config::file())?, true)
+    };
     let stored = build(
-        read(&Config::file())?,
+        stored_password,
         effective_options(stored_options.options),
-        true,
+        on_disk,
     )?;
     if !utils::memcmp(&current.scope, &stored.scope)
         || current.validity_days != stored.validity_days
@@ -287,9 +297,14 @@ impl Snapshot {
         let h1 = self
             .h1
             .ok_or_else(|| anyhow!("Permanent password is unavailable for trusted devices"))?;
-        let mut material = h1.to_vec();
-        material.extend_from_slice(proof.challenge.as_bytes());
-        if self.salt != proof.salt || !utils::memcmp(&sha256::hash(&material).0, &proof.password) {
+        // remotedisplay: on a direct session the proof binds the host key too (decision 0041);
+        // without one it is upstream's SHA256(h1 || challenge) (decision 0048).
+        let expected = crate::host_key::login_proof(
+            &h1,
+            proof.challenge.as_bytes(),
+            proof.host_key.as_deref(),
+        );
+        if self.salt != proof.salt || !utils::memcmp(&expected, &proof.password) {
             bail!(
                 "Trusted-device password configuration changed; reconnect and authenticate again"
             );

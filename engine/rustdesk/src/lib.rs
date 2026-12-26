@@ -53,6 +53,8 @@ pub mod flutter;
 pub mod flutter_ffi;
 use common::*;
 mod auth_2fa;
+// remotedisplay: two-factor login on the Mac host, its key in the login Keychain (decision 0048)
+mod host_2fa;
 mod trusted_devices;
 #[cfg(not(target_os = "ios"))]
 mod clipboard;

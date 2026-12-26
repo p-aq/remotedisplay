@@ -3374,7 +3374,8 @@ impl Connection<'_> {
                 return true;
             }
             if let Some(totp) = self.require_2fa.as_ref() {
-                if let Ok(res) = totp.check_current(&tfa.code) {
+                // remotedisplay: a code is accepted once (decision 0048).
+                if let Ok(res) = crate::host_2fa::check_code(totp, &tfa.code) {
                     if res {
                         self.update_failure(failure, true, 1);
                         self.require_2fa.take();

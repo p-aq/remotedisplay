@@ -768,7 +768,8 @@ final class ServerController {
             return (text.prefix(1).uppercased() + text.dropFirst(), false)
         }
         let who = tailscaleOnly ? "Tailscale only" : customWhitelist != nil ? "listed addresses only" : "any address"
-        return ("Permanent password · no server · \(who)", true)
+        let what = twoFactorOn ? "Permanent password and code" : "Permanent password"
+        return ("\(what) · no server · \(who)", true)
     }
 
     /// One of the server app's settings, through `rdmcd --set-host-option` (the running engine
@@ -1336,6 +1337,88 @@ final class ServerController {
                 completion(ok, msg)
             }
         }
+    }
+
+    // MARK: - Two-factor login (decision 0048)
+
+    /// "Y" on, "N" off, "unreadable" (a key the engine can't read: logins need a code no one
+    /// has): from `--host-options`; nil until read.
+    var twoFactor: String? { hostOptions["rd-2fa"] }
+    var twoFactorOn: Bool { twoFactor == "Y" || twoFactor == "unreadable" }
+    /// The controllers that may skip the code, by name; known while the service runs.
+    var trustedControllers: [String] {
+        (hostOptions["rd-2fa-trusted"] ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// A new key, for the owner's authenticator app: shown once, during set-up.
+    struct TwoFactorKey {
+        let url: String
+        let secret: String
+        let issuer: String
+        let account: String
+    }
+
+    /// `rdmcd --two-factor …`, run by the running engine, which keeps the key. `begin`, `off`
+    /// and a new key while one is on can wait for macOS's owner check.
+    private func runTwoFactor(_ command: String, stdin: String? = nil,
+                           completion: @escaping (_ output: String?, _ error: String?) -> Void) {
+        if let problem = engineProblem {
+            completion(nil, problem)
+            return
+        }
+        guard serviceRunning else {
+            completion(nil, "Turn the service on first: the running engine keeps the key.")
+            return
+        }
+        let path = enginePath
+        settingQueue("rd-2fa").async {
+            let r = Self.runProcess(path, ["--two-factor", command], timeout: Self.ownerCheckTimeout,
+                                    stdin: stdin)
+            let lines = r.output.split(separator: "\n").map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            let failed = lines.first { $0.hasPrefix("two-factor failed: ") }
+                .map { String($0.dropFirst("two-factor failed: ".count)) }
+            let answer = command == "begin" ? lines.last { $0.hasPrefix("{") }
+                : lines.contains("Done!") ? "" : nil
+            DispatchQueue.main.async {
+                self.readHostOptionsIfDue(force: true)
+                if let answer, failed == nil {
+                    completion(answer, nil)
+                } else {
+                    let message = failed.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+                    completion(nil, message ?? r.failure ?? "The engine didn't answer (exit status \(r.status ?? -1)).")
+                }
+            }
+        }
+    }
+
+    /// Makes a new key (the current one stays in use until a code from the new one turns it on).
+    func beginTwoFactor(completion: @escaping (TwoFactorKey?, String?) -> Void) {
+        runTwoFactor("begin") { output, error in
+            guard let output,
+                  let json = (try? JSONSerialization.jsonObject(with: Data(output.utf8))) as? [String: String],
+                  let url = json["url"], let secret = json["secret"] else {
+                completion(nil, error ?? "The engine's answer had no key.")
+                return
+            }
+            completion(TwoFactorKey(url: url, secret: secret, issuer: json["issuer"] ?? "",
+                                    account: json["account"] ?? ""), nil)
+        }
+    }
+
+    /// The first code from the new key: turns it on.
+    func confirmTwoFactor(code: String, completion: @escaping (String?) -> Void) {
+        runTwoFactor("confirm", stdin: code + "\n") { _, error in completion(error) }
+    }
+
+    func turnOffTwoFactor(completion: @escaping (String?) -> Void) {
+        runTwoFactor("off") { _, error in completion(error) }
+    }
+
+    /// Every trusted controller needs a code again at its next login.
+    func forgetTrustedControllers(completion: @escaping (String?) -> Void) {
+        runTwoFactor("forget-devices") { _, error in completion(error) }
     }
 
     // MARK: - Camera and microphone sharing

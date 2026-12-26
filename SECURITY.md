@@ -5,14 +5,16 @@ privately.
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: this repository's **Security** tab, **Report a
-vulnerability**, with a description of the problem, the affected version (client and
-host), and steps to reproduce. If that isn't offered, open an issue that asks for a private
-contact, without details. Please do not open a public GitHub issue that describes the
-problem. This fork's problems are not the original Remote Display's: don't send them to its
-author. You should get an acknowledgement within a few days; the
-fix ships in the next release and the report is credited in the release notes unless
-you prefer otherwise.
+Report it privately through GitHub's private vulnerability reporting, which is on for this
+repository: the **Security** tab, **Report a vulnerability**
+(<https://github.com/p-aq/remotedisplay/security/advisories/new>), with a description of the
+problem, the affected version (client and host), and steps to reproduce. Only you and the
+repository's maintainers see the report and the discussion that follows. If that page isn't
+offered to you, open an issue that asks for a private contact, without details. Please do
+not open a public GitHub issue that describes the problem. This fork's problems are not the
+original Remote Display's: don't send them to its author. You should get an acknowledgement
+within a few days; the fix ships in the next release and the report is credited in the
+release notes unless you prefer otherwise.
 
 ## Scope
 

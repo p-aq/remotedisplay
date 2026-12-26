@@ -34,6 +34,8 @@ pub fn install(store: SecretStore) -> bool {
 
 /// The host password's account in the store (the Keychain item's account on macOS).
 pub const HOST_PASSWORD_ACCOUNT: &str = "permanent-password";
+/// The host's two-factor login key (decision 0048): only ever in the store.
+pub const HOST_TWO_FACTOR_ACCOUNT: &str = "two-factor";
 const SAVED_PASSWORDS: &str = "saved-passwords";
 
 fn host_store() -> Option<&'static SecretStore> {
@@ -50,6 +52,24 @@ pub(super) fn owns_host_password() -> bool {
 
 pub(super) fn keeps_saved_passwords() -> bool {
     saved_store().is_some()
+}
+
+/// Whether this process keeps the host's secrets in the store (`rdmcd --server`).
+pub fn keeps_host_secrets() -> bool {
+    owns_host_password()
+}
+
+/// One of the host's other items (decision 0048), read directly: None when there is none.
+pub fn host_secret(account: &str) -> Result<Option<Vec<u8>>, String> {
+    (host_store().ok_or_else(|| "no store".to_owned())?.get)(account)
+}
+
+pub fn set_host_secret(account: &str, value: &[u8]) -> Result<(), String> {
+    (host_store().ok_or_else(|| "no store".to_owned())?.set)(account, value)
+}
+
+pub fn delete_host_secret(account: &str) -> Result<(), String> {
+    (host_store().ok_or_else(|| "no store".to_owned())?.delete)(account)
 }
 
 /// What this process knows of the store's host password.

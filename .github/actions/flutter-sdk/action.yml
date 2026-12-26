@@ -1,0 +1,48 @@
+name: Flutter SDK
+description: >-
+  The Flutter release tools/README.md pins, from its official archive, checked against the
+  SHA-256 and commit in Flutter's own release lists
+  (storage.googleapis.com/flutter_infra_release/releases/releases_<os>.json). No third-party
+  action: flutter-action uses actions/cache by tag inside, which commit pinning would refuse
+  (decision 0048). Puts flutter on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Flutter from its release archive
+      shell: bash
+      run: |
+        # 3.24.5 (framework dec2ee5c1f98f8e84a7d5380c05eb8a3d0a81668); a new version needs its
+        # archives' sums here.
+        if [ "$FLUTTER_VERSION" != 3.24.5 ]; then
+          echo "FLUTTER_VERSION is $FLUTTER_VERSION: pin its archives in this action" >&2
+          exit 1
+        fi
+        commit=dec2ee5c1f98f8e84a7d5380c05eb8a3d0a81668
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          macOS/ARM64)
+            dir=macos file=flutter_macos_arm64_3.24.5-stable.zip
+            sum=ca9624a6de7a1a8962f2f0a3e2a57b16434ca34f1137b8d9dc68c5ca1f187133 ;;
+          Linux/X64)
+            dir=linux file=flutter_linux_3.24.5-stable.tar.xz
+            sum=a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae ;;
+          *)
+            echo "no Flutter archive pinned for $RUNNER_OS/$RUNNER_ARCH" >&2
+            exit 1 ;;
+        esac
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o "$file" \
+          "https://storage.googleapis.com/flutter_infra_release/releases/stable/$dir/$file"
+        if command -v sha256sum > /dev/null; then
+          echo "$sum  $file" | sha256sum -c -
+        else
+          echo "$sum  $file" | shasum -a 256 -c -
+        fi
+        case "$file" in
+          *.zip) unzip -q "$file" ;;
+          *) tar -xJf "$file" ;;
+        esac
+        rm "$file"
+        test "$(git -C flutter rev-parse HEAD)" = "$commit"
+        echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+        flutter/bin/flutter config --no-analytics > /dev/null
+        flutter/bin/flutter --version

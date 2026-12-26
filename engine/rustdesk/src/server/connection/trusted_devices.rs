@@ -21,7 +21,11 @@ impl Connection<'_> {
             return true;
         }
         let result = match LoginProof::from_login(&mut self.lr, &self.hash) {
-            Ok(proof) => host::begin(proof).await,
+            Ok(mut proof) => {
+                // remotedisplay: the proof's host key, as the login checked it (decision 0048).
+                proof.host_key = self.direct_host_key.clone();
+                host::begin(proof).await
+            }
             Err(error) => Err(error),
         };
         match result {

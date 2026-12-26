@@ -275,7 +275,7 @@ if [ $SKIP_IOS = 0 ]; then
   rm -rf "$stage"; echo "ipa: $OUT/RDMC-$VER-ios.ipa"
 fi
 
-echo "OK -> $OUT"; ls -la "$OUT" | grep -E "RDMC-"
+echo "OK -> $OUT"; ls -la "$OUT"/RDMC-*
 
 # 5) Upload to GitHub Releases in $RELEASE_REPO (gh authenticated as an account that can publish there).
 if [ "$UPLOAD" = 1 ]; then

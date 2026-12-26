@@ -10,6 +10,8 @@
 # unlocked keychain is fine, and `security unlock-keychain` asks on the terminal otherwise.
 ENV="$HOME/.config/remotedisplay/signing.env"
 [ -f "$ENV" ] || exit 0
+# The owner's own file, never in the repository.
+# shellcheck source=/dev/null
 . "$ENV"
 [ -n "${RD_SIGNING_KEYCHAIN:-}" ] || exit 0
 if [ -z "${RD_SIGNING_KEYCHAIN_PASSWORD:-}" ]; then

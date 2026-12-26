@@ -1,0 +1,33 @@
+# cargo-deny for engine/rustdesk (.github/workflows/advisories.yml; decision 0048).
+# Only the crates the Mac apps build: rdmcd (hwcodec, screencapturekit) and the controller's
+# engine library (flutter, hwcodec). Windows, Linux and Android dependencies are left out until
+# those builds are worked on.
+
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+features = ["hwcodec", "screencapturekit", "flutter"]
+exclude-dev = true
+
+[advisories]
+# Unmaintained or unsound crates are upstream RustDesk's dependencies and its call
+# (decision 0043); a vulnerability fails the job.
+unmaintained = "none"
+unsound = "none"
+yanked = "warn"
+unused-ignored-advisory = "warn"
+# Each one read for package C (decision 0043) against the Mac builds' dependency graph.
+ignore = [
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 (p256/p384 via webrtc's DTLS): no TLS or DTLS runs in the serverless builds" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1: only the AVX-512 backend, which needs a nightly compiler; the engine is built with stable Rust" },
+  { id = "RUSTSEC-2024-0421", reason = "idna 0.5 (via url): never given a peer's input" },
+  { id = "RUSTSEC-2026-0592", reason = "url 2.5: Url::origin() on nested blob: URLs, never called on a peer's input" },
+  { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.3: Consumer::skip on items whose Drop panics; the engine's buffers hold f32" },
+  { id = "RUSTSEC-2020-0071", reason = "time 0.1 (fruitbasket): local time only, never a peer's input" },
+  { id = "RUSTSEC-2026-0009", reason = "time 0.3 (rcgen, x509-parser via webrtc): not on a peer's input in serverless mode" },
+  { id = "RUSTSEC-2026-0403", reason = "zstd-safe 7.1: the streaming write decoder; hbb_common's decompress uses the read decoder" },
+  { id = "RUSTSEC-2026-0410", reason = "zstd-sys 2.0: the WebAssembly allocator shim only" },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.31 via plist via os-version, a build-dependency: at build time it reads the build Mac's own SystemVersion.plist; nothing it parses comes from a peer" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.31 as above: build time only, the build Mac's own plist" },
+  { id = "RUSTSEC-2024-0013", reason = "libgit2-sys: build time only (keepawake's build script through shadow-rs and git2), not in the binaries" },
+  { id = "RUSTSEC-2026-0418", reason = "libz-sys: build script environment, build time only (as libgit2-sys)" },
+]
