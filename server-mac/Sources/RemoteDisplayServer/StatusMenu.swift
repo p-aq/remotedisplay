@@ -33,6 +33,10 @@ struct StatusMenu: View {
         if let sender = c.microphoneSender {
             Label("Microphone from \(sender)", systemImage: "mic.fill")
         }
+        if let other = c.otherMicrophoneFeeder {
+            Label("Another program, \(other), is playing into Remote Display Microphone",
+                  systemImage: "exclamationmark.triangle.fill")
+        }
         Divider()
         Button("Open Remote Display MC Server…") { AppDelegate.shared?.showMainWindow() }
             .keyboardShortcut("o")

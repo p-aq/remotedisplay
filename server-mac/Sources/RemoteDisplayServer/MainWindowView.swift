@@ -181,11 +181,17 @@ struct MainWindowView: View {
         case .installed where !c.deviceForwardOn: sharingOffRow
         case .installed: ("Installed · choose Remote Display Microphone in FaceTime, Zoom or any app", nil, {})
         }
+        let other = c.otherMicrophoneFeeder.map {
+            "Another program, \($0), is playing into Remote Display Microphone · apps using it hear that program"
+        }
         let error = c.microphoneError
-        let button = Self.button(row, pastError: error, clear: { c.microphoneError = nil }, hidden: false)
-        return optionalRow(title: "Microphone", detail: error ?? row.detail,
-                           ok: c.microphoneState == .installed && c.deviceForwardOn && error == nil,
-                           failed: error != nil, cta: button.cta, action: button.action)
+        let warning = error ?? other
+        let button = Self.button(row, pastError: error, clear: { c.microphoneError = nil },
+                                 // Quitting the other program clears its warning; no button goes with it.
+                                 hidden: c.microphoneState == .installed && error == nil && other != nil)
+        return optionalRow(title: "Microphone", detail: warning ?? row.detail,
+                           ok: c.microphoneState == .installed && c.deviceForwardOn && warning == nil,
+                           failed: warning != nil, cta: button.cta, action: button.action)
     }
 
     /// A row's button while it shows why a past request failed: the row's own button (OK,
