@@ -14,11 +14,12 @@ Issues and pull requests are welcome. A few things to know:
 Every pull request into `phase0/spike` or the default branch runs **CI**
 (`.github/workflows/ci.yml`, decision 0048): shellcheck on the fork's scripts, the engine's unit
 tests, the Flutter bridge, `flutter analyze` and `flutter test` for the client, and the server
-app's build, on GitHub's hosted macOS runners. Nothing there signs or publishes, and no job has a
-secret. The first run builds the codec libraries (about an hour); later ones take minutes from
-the cache. **Advisories** (`.github/workflows/advisories.yml`) runs cargo-deny on the engine's
-lock file when it changes and every Monday; it isn't a required check. An ignored advisory needs
-its reason in `.github/deny.toml`.
+app's build, on GitHub's hosted runners (macOS where a job needs a Mac). Nothing there signs or
+publishes, and no job has a secret. A job that needs the codec libraries builds them the first
+time (about 6 minutes) and restores them from the Actions cache after that. **Advisories**
+(`.github/workflows/advisories.yml`) runs cargo-deny on the engine's lock file when a pull
+request changes it, on every push to the two branches and every Monday; it isn't a required
+check. An ignored advisory needs its reason in `.github/deny.toml`.
 
 Workflows pin each third-party action to a full commit, with its version in a comment, and keep
 `permissions: contents: read`; never use `pull_request_target`. Dependabot
@@ -31,8 +32,8 @@ the client's packages and the engine's crates; the engine's crates otherwise fol
 `.github/rulesets/protect-branches.json` is the recommended ruleset for the default branch and
 `phase0/spike`: changes through a pull request (no approval required), the five CI checks
 passing on its last commit, no force push and no deletion; merge commits, squash and rebase stay
-allowed. It isn't applied: that is the owner's call. To apply it, after CI has run once so that
-GitHub knows the checks:
+allowed. It isn't applied: that is the owner's call. Apply it once `ci.yml` is in both
+branches: a pull request into a branch without it would wait for checks that never come.
 
 ```bash
 gh api -X POST repos/p-aq/remotedisplay/rulesets --input .github/rulesets/protect-branches.json
@@ -41,6 +42,11 @@ gh api -X POST repos/p-aq/remotedisplay/rulesets --input .github/rulesets/protec
 To change it later: `gh api repos/p-aq/remotedisplay/rulesets` lists the ruleset's id, and
 `gh api -X PUT repos/p-aq/remotedisplay/rulesets/<id> --input …` replaces it. A check's name is
 its job's `name:` in `ci.yml`: rename a job and the ruleset must follow.
+
+CI runs for pull requests into the two branches only. One opened on another branch and
+retargeted onto them later (a stack merged bottom-up) has no run for its last commit: close and
+reopen it, or push to it, to start one. A job that was cancelled waiting for a runner (*not
+acquired*) blocks the merge until it is run again (*Re-run failed jobs*).
 
 ## Signed commits
 

@@ -93,7 +93,7 @@ NOT committed, as upstream: generate it with `flutter_rust_bridge_codegen` 1.80.
 
 ## What is ours (delta summary)
 
-`bash engine/diff.sh --stat` as of 2026-12-26: **92 files (+16,707/−302) on top of upstream
+`bash engine/diff.sh --stat` as of 2026-12-26: **92 files (+16,786/−302) on top of upstream
 1.5.5** (`c8fcee5`), plus 4 files of `libs/hbb_common` (+642/−16) on top of hbb_common@4aa4ed2
 and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 98 files. Deleting `.gitmodules`, one
 of the 92 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring

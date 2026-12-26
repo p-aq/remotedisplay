@@ -20,10 +20,11 @@
   the previous, the current and the next code, and the same code any number of times.
 - **Wrong codes** (read in `connection.rs`, unchanged here). A wrong code counts against the
   address, like a wrong password, with its own counter (`LOGIN_FAILURES[1]`). After 7 wrong
-  codes in a minute the address waits a minute. After 31 it gets *Too many wrong attempts* until
-  it logs in. IPv6 prefixes have their own thresholds. On top of that, decision 0041 caps
-  failed logins for the whole host at 20 a minute and 100 an hour, not counting Tailscale's
-  ranges. A wrong code leaves the connection open, for the next try.
+  codes in a minute the address waits a minute. After 31 it gets *Too many wrong attempts*, the
+  right code included: the count is checked before the code, and only a login resets it, so the
+  address is out until the engine restarts. IPv6 prefixes have their own thresholds. On top of
+  that, decision 0041 caps failed logins for the whole host at 20 a minute and 100 an hour, not
+  counting Tailscale's ranges. A wrong code leaves the connection open, for the next try.
 - **Trusted devices would have broken every login.** Upstream 1.5.5 can remember a controller
   for 90 days (*Trust this device*), so that it skips the code. The review's check said this
   needs an encrypted stream, so it couldn't work on a direct connection. In 1.5.5 it is also
@@ -54,8 +55,8 @@
   is the hardware UUID, which every program can read; settings files get copied (backups,
   Migration Assistant, a folder sent with a bug report); and another program that reads a
   Keychain item gets a macOS prompt, not a silent read (decision 0044). Other processes (the
-  commands, the controller, tests) have no store and go on with upstream's option, so the
-  engine's own tests and other builds behave as upstream.
+  commands, the controller, tests) have no store and go on with upstream's option; there only
+  the one-time rule below differs from upstream.
 - **It fails closed.** The settings file keeps a marker with no secret in it, `rd-two-factor`
   = `Y`, while two-factor login is on. If the item can't be read or understood, or the marker
   is there but the item is gone, the host asks for a code from a key no one has. No device
@@ -75,8 +76,10 @@
   the key, and turning it on only takes access away. Replacing a key that is on, and turning it
   off, need macOS's owner check (Touch ID or the login password), like the powers (decision
   0044). *Forget All* (trusted devices) needs none, since it only takes access away.
-- **Each code works once.** The engine remembers the time step of the last code it accepted
-  for the key, in memory. It refuses a code from that step or an earlier one (RFC 6238 §5.2),
+- **Each code works once, from the key in use.** A login that began before the key was
+  replaced or turned off needs to start again: its code must come from the key in use when the
+  code arrives. The engine remembers, for each key, the time step of the last code it accepted,
+  in memory. It refuses a code from that step or an earlier one (RFC 6238 §5.2),
   the enrolment's code included. So a code someone saw on the owner's phone, or in a session,
   opens nothing afterwards. Two logins within the same 30 seconds need the next code. The
   window stays upstream's: the previous, current and next step, for a phone's clock up to about
@@ -112,33 +115,39 @@
     which the repository doesn't keep.
   - *Client analysis and tests*: `flutter analyze` and `flutter test` against the generated
     bridge.
-  - *Server app build*: `make build camera driver` with no team, which signs ad hoc.
+  - *Server app build*: `make build camera driver` with no team: the app, the camera extension
+    and the microphone driver, unsigned.
 
-  The four macOS jobs run on macOS 15 (Apple silicon), the oldest the apps support (decision
-  0038), with the image's Xcode 26.3. Nothing signs, notarizes or publishes there. Releases
-  are still built and signed on the owner's Mac with `release/release-mac.sh`. Rust is 1.81.0, upstream's `MAC_RUST_VERSION`;
-  Flutter is 3.24.5, both as `tools/README.md` pins them.
+  The engine, bridge and server jobs run on macOS 15 (Apple silicon), the oldest the apps
+  support (decision 0038), with the image's Xcode 26.3; the client's, and the scripts', on
+  Linux, since neither depends on the host. Nothing signs, notarizes or publishes there.
+  Releases are still built and signed on the owner's Mac with `release/release-mac.sh`. Rust is
+  1.81.0, upstream's `MAC_RUST_VERSION`; Flutter is 3.24.5, both as `tools/README.md` pins them.
+  Flutter comes from its release archive, checked against the SHA-256 and commit in Flutter's
+  own release list (`.github/actions/flutter-sdk`), not from `subosito/flutter-action`: that
+  action runs `actions/cache` by tag inside it, which the SHA-pinning setting below would
+  refuse.
 - **Codec libraries from source, cached.** The engine links libvpx, libyuv, opus and aom from
   vcpkg. CI builds them with the repository's own overlay ports and triplet (decision 0040)
   at the baseline `vcpkg.json` names, as release builds do, and keeps vcpkg's binary cache in
   the Actions cache. Upstream's CI builds them the same way. There are no prebuilt libraries
   this fork could check. Homebrew's are other versions, built with other flags, so they would
-  test something release builds don't ship. The first run takes about an hour. Later runs
-  restore the cache and take minutes.
+  test something release builds don't ship. With nothing in the cache a job builds them in about
+  6 minutes (2026-12-26); later runs restore them.
 - **How the workflows are locked down.** Each third-party action is pinned to a commit, with
   its version in a comment. The token can only read (`permissions: contents: read`). Checkout
   keeps no credentials. There is no `pull_request_target`, no secret and no self-hosted
   runner, so a pull request from a fork runs with nothing worth taking. Every job has a time
   limit. A newer push to a pull request cancels the run in progress.
 - **Advisories** (`.github/workflows/advisories.yml`, cargo-deny 0.22.2 with
-  `.github/deny.toml`) check the engine's lock file. They run when it or a manifest changes,
-  every Monday, and by hand. The graph is the Mac targets and the release builds' features.
-  Each advisory that package C (decision 0043) read and found unreachable is ignored with its
-  reason. So are two found since, for quick-xml 0.31: a build dependency of `os-version` that
-  reads the build Mac's own `SystemVersion.plist`. Unmaintained and unsound crates are reported,
-  not failed: upstream's tree has 27 and 22 of them, which package C read. This check is not
-  meant to be required: an advisory published on any day would block every pull request until
-  someone reads it.
+  `.github/deny.toml`) check the engine's lock file. They run on pull requests that change it, a
+  manifest or the check itself, on every push to the two branches, every Monday, and by hand.
+  The graph is the Mac targets and the release builds' features. Each advisory that package C
+  (decision 0043) read and found unreachable is ignored with its reason. So are two found since,
+  for quick-xml 0.31: a build dependency of `os-version` that reads the build Mac's own
+  `SystemVersion.plist`. Unmaintained and unsound crates are reported, not failed: upstream's
+  tree has 27 and 22 of them, which package C read. This check is not meant to be required: an
+  advisory published on any day would block every pull request until someone reads it.
 - **Dependabot** (`.github/dependabot.yml`; GitHub reads it from the default branch only).
   Actions get version updates weekly, all in one pull request, at most 2 open, and only for
   releases at least 7 days old. The client's pub packages and the engine's crates get no
@@ -148,8 +157,10 @@
 - **Branch protection, written down, not applied.** `.github/rulesets/protect-branches.json`
   is one ruleset for the default branch and `phase0/spike`. Changes come through a pull
   request, with no approvals required, since the owner works alone. The five CI jobs must pass
-  on the pull request's last commit. The branch needn't be up to date with its base first, so
-  stacked pull requests can be merged in turn without a new run each. Force pushes and deletion
+  on the pull request's last commit. The branch needn't be up to date with its base first.
+  CI runs only for pull requests into the two branches: one opened on another branch and
+  retargeted later (a stack merged bottom-up) has no run for its last commit. Closing and
+  reopening it, or a new push, starts one. Force pushes and deletion
   are blocked. Merge commits stay
   allowed, as do squash and rebase. Nobody can bypass it: the owner, as an administrator, can
   still turn it off. The commands are in `CONTRIBUTING.md` and the pull request.
@@ -193,9 +204,18 @@
     without a second code. The session number is a random 64-bit value each controller picks
     per session, and a direct session sends it encrypted (0041).
   - Someone with the password and the owner's phone, or the key from the QR code, logs in.
-  - A program running as the owner on the Mac can still get around it:
+  - A program running as the owner on the Mac can still get around it. Some of these leave
+    the window saying *On*:
     - delete the Keychain item and the marker, so that it is off at the next start (the
       server app then says *Off*);
+    - replace the item with a key of its own, and the password's item too (decision 0044):
+      after a restart it holds both factors;
+    - add a trusted-device grant with a token of its own. The grants are in the settings file,
+      encrypted with the hardware UUID (upstream). After a restart, that token and the password
+      skip the code, and the window lists whatever name it gave;
+    - create the item before the first set-up, with an access list that lets it read the item.
+      The store updates an item that exists in place (0044), so the engine would write the key
+      into it, and the program could read it with no prompt;
     - while it is off, set up a key of its own, which locks everyone out (no access gained);
     - edit the settings files or run `rdmcd` itself, as decision 0044 records.
   - A trusted device's token is in the controller's peer file, encrypted with that machine's
@@ -205,13 +225,15 @@
   and the app, through a pipe. Nothing reads it back afterwards.
 - **The window says *Key unreadable*** when the Keychain item is gone or can't be read. No
   device logs in until the owner sets up a new key or turns two-factor login off.
-- **CI uses about an hour of macOS runner time on a cold cache**, then minutes. A public
+- **CI uses about half an hour of macOS runner time on a cold cache** (on 2026-12-26 the
+  engine's job took 13 minutes and the bridge's 15), less once the caches are warm. A public
   repository's hosted runners are free. The Actions cache keeps 10 GB per repository and drops
   entries unused for a week.
 - **Hosted Apple-silicon runners can be scarce.** On 2026-12-26, five of six jobs asking for
-  `macos-26` waited 15 minutes and were cancelled (*not acquired … capacity constraints*), so
-  the jobs ask for `macos-15`. A required check that never ran blocks a merge until the job
-  is run again (*Re-run failed jobs*).
+  `macos-26` waited 15 minutes and were cancelled (*not acquired … capacity constraints*), and
+  two of three asking for `macos-15` did too. So only the jobs that need a Mac ask for one. A
+  required check that never ran blocks a merge until the job is run again (*Re-run failed
+  jobs*).
 - **Fork hooks.** `HOOKS.md` E28; `engine/SYNC.md` counts the four new engine files.
 
 ## To apply (owner's approval, each at the time)
@@ -229,17 +251,18 @@ gh api -X PUT repos/p-aq/remotedisplay/automated-security-fixes
 gh api -X PUT repos/p-aq/remotedisplay/actions/permissions -F enabled=true -f allowed_actions=all -F sha_pinning_required=true
 ```
 
-The ruleset needs a CI run on the pull request first, so that GitHub knows the five checks'
-names. It is easiest after this change is merged into both branches. A check's name is its
-job's `name:` in `ci.yml`: renaming a job means updating the ruleset.
+Apply the ruleset once this change is in both branches: a pull request into a branch without
+`ci.yml` would wait for checks that never come. A check's name is its job's `name:` in `ci.yml`:
+renaming a job means updating the ruleset.
 
 ## Tests
 
-- Engine, with `HOME` on a scratch folder: `cargo test --lib --features
-  hwcodec,screencapturekit`, 405 passed and 18 ignored, and `--test device_forward_messages`, 3
-  passed. `host_2fa`'s 9 tests cover a code taken once, the window, another key's own last code,
-  the stored key and its URL, an unreadable key matching no code, the trusted-device proof
-  checked with and without the host key, the trusted-device check taking the kept key, and
+- Engine, with `HOME` on a scratch folder, after the review's fixes: `cargo test --lib
+  --features hwcodec,screencapturekit`, 406 passed and 18 ignored, and `--test
+  device_forward_messages`, 3 passed. `host_2fa`'s 9 tests cover a code taken once, the window,
+  each key's own last code (one key's code doesn't clear another's), a login needing the key in
+  use now, the stored key and its URL, an unreadable key matching no code, the trusted-device
+  proof checked with and without the host key, the trusted-device check taking the kept key, and
   upstream's path without a store. `libs/hbb_common`: the secret store's 8 tests.
 - Controller: `flutter analyze` 20 infos, no warnings or errors; `flutter test` 111 passed.
 - Server app: `swift build` with no warnings. Both apps built with `release/release-mac.sh`

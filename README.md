@@ -91,8 +91,8 @@ themselves are the Mac's business (add virtual ones with
   still needs the password. Now that the client checks the Mac's key (decision 0041), what it
   adds is this: a password that leaked, was reused, was guessed or was seen being typed no longer
   logs anyone in. It doesn't protect a session already open, a trusted controller, or the Mac
-  from a program running as you, which can delete the key so that it is off at the next start
-  (decision 0048).
+  from a program running as you, which can turn it off at the next start, or put in a key or a
+  trusted controller of its own (decision 0048).
 - Clients for **Windows, macOS 12+, Android and iOS** (Flutter); server for **macOS 14+**
   on Apple silicon (menu-bar app, notarized).
 
