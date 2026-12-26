@@ -125,11 +125,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/frb
           key: frb-${{ runner.os }}-${{ runner.arch }}-${{ env.FRB_VERSION }}-${{ env.CARGO_EXPAND_VERSION }}-${{ env.RUST_VERSION }}
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+      - uses: ./.github/actions/flutter-sdk
       - name: Generate the bridge
         working-directory: engine/rustdesk
         run: |
@@ -157,7 +153,9 @@ jobs:
   client:
     name: Client analysis and tests
     needs: bridge
-    runs-on: macos-15
+    # Dart analysis and the widget tests don't depend on the host (none reads the platform),
+    # and Linux runners are plentiful where Apple-silicon ones were not.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,11 +165,7 @@ jobs:
         with:
           name: bridge
           path: engine/rustdesk
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+      - uses: ./.github/actions/flutter-sdk
       - name: flutter analyze and test
         working-directory: client
         run: |
