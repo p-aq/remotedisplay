@@ -4,7 +4,7 @@
 # Usage: uninstall.sh [--server] [--controller] [--dry-run] [--yes] [--app PATH]
 #                     [--controller-app PATH] [--no-sudo]
 #   --server         Remote Display MC Server (the host): its engine, LaunchAgent, logs, status
-#                    files, settings, Keychain item and, with sudo, its microphone driver.
+#                    files, settings, Keychain items and, with sudo, its microphone driver.
 #   --controller     Remote Display MC (the controller): its settings, caches, saved passwords.
 #                    Neither flag: both.
 #   --dry-run        List what would be removed and what is left for you; change nothing.
@@ -161,6 +161,7 @@ if [ "$SERVER" = 1 ]; then
   done
   add_path "$HOME/.local/share/rdmc"
   keychain_item "Remote Display MC Server" permanent-password
+  keychain_item "Remote Display MC Server" two-factor  # decision 0048
   [ "$FROM_APP" = 0 ] && DEFAULTS+=("$SERVER_DEFAULTS")
   if [ -d "$DRIVER" ]; then
     id_now="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$DRIVER/Contents/Info.plist" 2>/dev/null)"
