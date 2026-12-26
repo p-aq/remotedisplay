@@ -688,6 +688,25 @@ mod tests {
     }
 
     #[test]
+    fn the_trusted_device_check_takes_the_key_kept_here() {
+        use crate::trusted_devices::host::settings_key;
+        let kept = key();
+        let stored = serde_json::to_string(&TOTPInfo {
+            name: "test".to_owned(),
+            secret: kept.secret.clone(),
+            digits: DIGITS,
+            created_at: 0,
+        })
+        .unwrap();
+        // What the settings hold here isn't upstream's option: it doesn't parse as one.
+        assert!(settings_key(&stored, None).is_err());
+        let got = settings_key(&stored, Some(Some(kept.clone()))).unwrap();
+        assert_eq!(got.secret, kept.secret);
+        assert!(settings_key("", Some(None)).is_err());
+        assert!(settings_key("unreadable", Some(Some(unguessable()))).is_ok());
+    }
+
+    #[test]
     fn without_a_store_upstream_applies() {
         // Tests install no store: this process keeps no key.
         assert!(in_use().is_none());

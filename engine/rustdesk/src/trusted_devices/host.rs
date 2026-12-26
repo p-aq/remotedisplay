@@ -46,6 +46,19 @@ pub struct Attempt {
     pub enroll: bool,
 }
 
+/// remotedisplay: the key a login needs. `rdmcd --server` keeps it in the login Keychain, and
+/// the settings hold what `host_2fa::scope_value` gives, not upstream's option (decision 0048).
+pub(crate) fn settings_key(
+    value: &str,
+    kept: Option<Option<totp_rs::TOTP>>,
+) -> ResultType<totp_rs::TOTP> {
+    match kept {
+        Some(Some(totp)) => Ok(totp),
+        Some(None) => bail!("two-factor login is off"),
+        None => crate::auth_2fa::TOTPInfo::from_str(value),
+    }
+}
+
 pub async fn begin(
     proof: LoginProof,
 ) -> ResultType<Option<(Option<Attempt>, bool, totp_rs::TOTP)>> {
@@ -58,7 +71,7 @@ pub async fn begin(
             return Ok(None);
         }
         settings.verify_password(&proof)?;
-        let totp = crate::auth_2fa::TOTPInfo::from_str(&settings.totp)?;
+        let totp = settings_key(&settings.totp, crate::host_2fa::in_use())?;
         Ok(Some((settings.scope, totp)))
     })
     .await?;
