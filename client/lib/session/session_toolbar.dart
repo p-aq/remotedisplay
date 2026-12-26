@@ -618,6 +618,22 @@ class _SessionToolbarState extends State<SessionToolbar> {
   /// The engine's Mute toggle: Devices has it as its sound switch ([soundLabel]).
   bool _isMute(TToggleMenu t) => _label(t) == translate('Mute');
 
+  /// The engine's "Disable clipboard": Input shows it the other way round, as
+  /// [_clipboardItem].
+  bool _isDisableClipboard(TToggleMenu t) =>
+      _label(t) == translate('Disable clipboard');
+
+  /// "Share clipboard", checked while the clipboard is shared, with what that
+  /// sends. It changes this session only: every session starts with the
+  /// app's Settings (decision 0046). The engine leaves it out when the Mac
+  /// turned the clipboard off, and greys it out in view-only mode.
+  PopupMenuEntry<void> _clipboardItem(TToggleMenu t) => _check(
+        !t.value,
+        const Text('Share clipboard'),
+        () => t.onChanged?.call(!t.value),
+        detail: 'text, formatting, pictures · both ways',
+      );
+
   /// **Input** menu: touch/cursor mode, keyboard and key help bar (mobile),
   /// cursor/key options and session options.
   Future<void> _showInputMenu(BuildContext anchor) async {
@@ -634,8 +650,10 @@ class _SessionToolbarState extends State<SessionToolbar> {
             !_isImageToggle(t) &&
             !_isViewOnly(t) &&
             !_isMute(t) &&
+            !_isDisableClipboard(t) &&
             !seen.contains(_label(t)))
         .toList();
+    final clipboard = all.where(_isDisableClipboard).toList();
     final viewOnly = all.where(_isViewOnly).toList();
     final privacy =
         toolbarPrivacyMode(PrivacyModeState.find(id), context, id, ffi);
@@ -724,9 +742,10 @@ class _SessionToolbarState extends State<SessionToolbar> {
       items.addAll(_checks(cursor));
       items.addAll(_checks(keys));
     }
-    if (session.isNotEmpty || privacy.isNotEmpty) {
+    if (clipboard.isNotEmpty || session.isNotEmpty || privacy.isNotEmpty) {
       if (items.isNotEmpty) items.add(_sep());
       items.add(_header('SESSION'));
+      items.addAll(clipboard.map(_clipboardItem));
       items.addAll(_checks(session));
       items.addAll(_checks(privacy));
     }

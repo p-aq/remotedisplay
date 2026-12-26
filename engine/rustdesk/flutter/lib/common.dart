@@ -2273,7 +2273,8 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
+    // remotedisplay: never the query, which may hold a password (decision 0046).
+    print("initialLink: ${initialLink?.split('?').first}");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2300,7 +2301,9 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
+    // remotedisplay: never the query, which may hold a password (decision 0046).
+    debugPrint("A uri was received: ${uri?.toString().split('?').first}. "
+        "handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
@@ -2329,13 +2332,26 @@ setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
+/// remotedisplay: set by `client/` (HOOKS.md #12). When set, [handleUriLink] hands it every
+/// request it parsed, as command-line arguments, instead of opening a window: [fromLink] is
+/// false only for the arguments this process was launched with (a program on this computer),
+/// true for a link from the system or another app and for what another process forwarded.
+/// The client confirms each one inside the app before anything connects (decision 0046).
+void Function(List<String> args, {required bool fromLink})? uriLinkHook;
+
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   List<String>? args;
+  var fromLink = true;
   if (cmdArgs != null && cmdArgs.isNotEmpty) {
     args = cmdArgs;
+    // remotedisplay: arguments that carry a link count as a link's, whatever the case of
+    // the scheme (Windows' handler lookup ignores it) and wherever it sits.
+    final prefix = bind.mainUriPrefixSync().toLowerCase();
+    fromLink = args.any((a) => a.toLowerCase().startsWith(prefix));
     // rustdesk <uri link>
-    if (args[0].startsWith(bind.mainUriPrefixSync())) {
+    if (args[0].toLowerCase().startsWith(prefix)) {
+      fromLink = true;
       final uri = Uri.tryParse(args[0]);
       if (uri != null) {
         args = urlLinkToCmdArgs(uri);
@@ -2355,6 +2371,13 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
 
   if (args.isEmpty) {
     windowOnTop(null);
+    return true;
+  }
+
+  // remotedisplay: the client decides (see uriLinkHook).
+  final hook = uriLinkHook;
+  if (hook != null) {
+    hook(args, fromLink: fromLink);
     return true;
   }
 
@@ -2499,7 +2522,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     command = '--connect';
     id = uri.path.substring("/new/".length);
   } else if (uri.authority == "config") {
-    if (isAndroid || isIOS) {
+    // remotedisplay: with the client's hook set, links never act by themselves (HOOKS.md #12).
+    if ((isAndroid || isIOS) && uriLinkHook == null) {
       final allowDeepLinkServerSettings =
           bind.mainGetBuildinOption(key: kOptionAllowDeepLinkServerSettings) ==
               'Y';
@@ -2521,7 +2545,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     }
     return null;
   } else if (uri.authority == "password") {
-    if (isAndroid || isIOS) {
+    if ((isAndroid || isIOS) && uriLinkHook == null) {
       final allowDeepLinkPassword =
           bind.mainGetBuildinOption(key: kOptionAllowDeepLinkPassword) == 'Y';
       if (!allowDeepLinkPassword) {
@@ -2575,7 +2599,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     }
   }
 
-  if (isMobile && id != null) {
+  // remotedisplay: with the client's hook set, the request goes to it (HOOKS.md #12).
+  if (isMobile && id != null && uriLinkHook == null) {
     final forceRelay = queryParameters["relay"] != null;
     final password = queryParameters["password"];
     final loginMethod = requestApproval ? 'request-approval' : '';

@@ -14,6 +14,8 @@ mod server;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
 mod client;
+// remotedisplay: the controller's network scan and clipboard settings (decision 0046)
+mod controller_settings;
 // remotedisplay: encrypted, host-authenticated direct sessions (decision 0041)
 mod host_key;
 // remotedisplay: the host's log files beyond hbb_common's logger (decision 0045)

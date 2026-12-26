@@ -2871,6 +2871,10 @@ pub struct LoginConfigHandler {
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
+    /// remotedisplay: a one-time password (the controller's command line) logs in; the
+    /// password saved for this address stays as it is, neither replaced nor removed
+    /// (decision 0046). Cleared when a password is typed in the session.
+    pub keep_saved_password: bool,
     login_method: login_method::LoginMethod,
     config: PeerConfig,
     pub port_forward: (String, i32),
@@ -2997,8 +3001,12 @@ impl LoginConfigHandler {
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
         }
-        let config = self.load_config();
+        let mut config = self.load_config();
         self.remember = !config.password.is_empty();
+        // remotedisplay: every session starts with the controller's clipboard setting, whatever
+        // the peer file says; the session menu changes only the session in progress, and
+        // `save_config` keeps it when a setter reloads the file (decision 0046).
+        config.disable_clipboard.v = !crate::controller_settings::share_clipboard();
         self.config = config;
 
         let conn_token = conn_token
@@ -3099,8 +3107,12 @@ impl LoginConfigHandler {
     /// # Arguments
     ///
     /// * `config` - [`PeerConfig`] to save.
-    pub fn save_config(&mut self, config: PeerConfig) {
+    pub fn save_config(&mut self, mut config: PeerConfig) {
         config.store(&self.id);
+        // remotedisplay: the clipboard state is the session's: set at `initialize` from the
+        // controller's setting and changed by the session menu, never taken back from a
+        // config reloaded from the peer file (decision 0046).
+        config.disable_clipboard = self.config.disable_clipboard.clone();
         self.config = config;
     }
 
@@ -3279,8 +3291,10 @@ impl LoginConfigHandler {
             })
             .into();
         } else if name == "disable-clipboard" {
-            config.disable_clipboard.v = !config.disable_clipboard.v;
-            option.disable_clipboard = (if config.disable_clipboard.v {
+            // remotedisplay: the session's state, not the peer file's (decision 0046);
+            // `save_config` below keeps it.
+            self.config.disable_clipboard.v = !self.config.disable_clipboard.v;
+            option.disable_clipboard = (if self.config.disable_clipboard.v {
                 BoolOption::Yes
             } else {
                 BoolOption::No
@@ -3732,7 +3746,9 @@ impl LoginConfigHandler {
         let password0 = config.password.clone();
         let remember = self.remember;
         let hash = self.hash.clone();
-        if remember && !self.skips_saved_password() {
+        if self.keep_saved_password {
+            // remotedisplay: see `keep_saved_password`.
+        } else if remember && !self.skips_saved_password() {
             // remember is true: use PeerConfig password or ui login
             // not sync shared password to recent
             if !password.is_empty()
@@ -5082,6 +5098,8 @@ pub async fn handle_login_from_ui(
         hasher.update(&lc.read().unwrap().hash.salt);
         let res = hasher.finalize();
         lc.write().unwrap().remember = remember;
+        // remotedisplay: a typed password is saved, or not, as the user chose.
+        lc.write().unwrap().keep_saved_password = false;
         res[..].into()
     };
     lc.write().unwrap().password = hash_password.clone();
@@ -6166,5 +6184,38 @@ mod kx_tests {
         let (seen, decrypted) = handshake(KX_VERSION_LATEST, Some(0)).await;
         assert_eq!(seen.picked, 1);
         assert!(!seen.decrypted && !decrypted);
+    }
+}
+
+// remotedisplay: the session's clipboard state survives the peer-file reloads (decision 0046).
+#[cfg(test)]
+mod rdmc_clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn the_session_keeps_its_clipboard_state() {
+        let id = "rdmc-test-clipboard-session";
+        PeerConfig::remove(id);
+        let mut file = PeerConfig::default();
+        file.disable_clipboard.v = false;
+        file.store(id);
+        for start_off in [true, false] {
+            let mut lc = LoginConfigHandler::default();
+            lc.id = id.to_owned();
+            lc.config.disable_clipboard.v = start_off;
+            // what handle_peer_info and the other setters do: reload the file and save it
+            let config = lc.load_config();
+            lc.save_config(config);
+            assert_eq!(lc.get_toggle_option("disable-clipboard"), start_off);
+            assert_eq!(lc.disable_clipboard.v, start_off);
+            // the session menu changes the session, not the file
+            lc.toggle_option("disable-clipboard".to_owned());
+            assert_eq!(lc.get_toggle_option("disable-clipboard"), !start_off);
+            let config = lc.load_config();
+            lc.save_config(config);
+            assert_eq!(lc.get_toggle_option("disable-clipboard"), !start_off);
+            assert!(!PeerConfig::load(id).disable_clipboard.v);
+        }
+        PeerConfig::remove(id);
     }
 }

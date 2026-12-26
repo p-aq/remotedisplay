@@ -93,16 +93,17 @@ NOT committed, as upstream: generate it with `flutter_rust_bridge_codegen` 1.80.
 
 ## What is ours (delta summary)
 
-`bash engine/diff.sh --stat` as of 2026-12-25: **87 files (+15,471/−280) on top of upstream
+`bash engine/diff.sh --stat` as of 2026-12-25: **88 files (+15,688/−293) on top of upstream
 1.5.5** (`c8fcee5`), plus 4 files of `libs/hbb_common` (+622/−16) on top of hbb_common@4aa4ed2
-and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 93 files. Deleting `.gitmodules`, one
-of the 87 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
+and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 94 files. Deleting `.gitmodules`, one
+of the 88 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
 itself. Before the 1.5.5 sync the same diff against 1.5.1~11 was 85 files; the one more at
 the sync was `src/ipc/auth.rs`, and decision 0043 accounts for each line that differs
 between the two. Decision 0044 added `src/platform/macos_code_identity.mm`,
 `src/platform/macos_identity.rs`, `src/ui_cm_interface.rs`, `src/whiteboard/server.rs` and
 `libs/hbb_common/src/config/secret_store.rs`. Decision 0045 added `src/log_files.rs` and
-`libs/hbb_common/src/lib.rs` (86 and 3 files before it). The table below covers every file.
+`libs/hbb_common/src/lib.rs` (86 and 3 files before it), decision 0046
+`src/controller_settings.rs`. The table below covers every file.
 
 | Area | What |
 |---|---|
@@ -118,7 +119,8 @@ between the two. Decision 0044 added `src/platform/macos_code_identity.mm`,
 | `libs/scrap/src/common/hwcodec.rs`, `libs/scrap/src/common/codec.rs` | FFmpeg's software HEVC decoder runs on one thread (its slice threads deadlocked on the VideoToolbox encoder's WPP entry points); in serverless mode the Auto codec is VP9, not AV1, and the codec check's result is also stored in the config folder (`src/ipc.rs`) (`HOOKS.md` E24) |
 | `src/server/connection.rs` (chat), `src/ipc.rs` (virtual monitor) | chat messages from a controller are ignored; the menu-bar app can switch the host's virtual monitor over IPC |
 | `res/vcpkg/libvpx/portfile.cmake` | libvpx's port passes the triplet's flags (`-ffile-prefix-map`) on macOS (decision 0040) |
-| `src/lib.rs` | the fork's modules declared (`host_key`, `host_policy`, `log_files`) |
+| `src/lib.rs` | the fork's modules declared (`host_key`, `host_policy`, `log_files`, `controller_settings`) |
+| `src/controller_settings.rs`, `src/client.rs`, `src/flutter.rs`, `src/lan.rs`, `flutter/lib/common.dart` | the controller's Settings and links: the network scan's switch and its lighter default (own /24 on a /22 or /23, 32 connections), the session's clipboard state (from the setting, kept over peer-file reloads), a command-line password that leaves the saved one alone (`rd-remember` = `K`), and rdmc:// links and launch arguments handed to `client/` to confirm, logged without their query (`HOOKS.md` #12, E27, decision 0046) |
 | `src/trusted_devices/client.rs` | `PeerInfoSerde` built with `..Default::default()`, since it doesn't know our `machine_id` (decision 0030) |
 | `src/` | serverless (rendezvous → 127.0.0.1), headless CM `--cm-no-ui`, active LAN + Tailscale discovery (`lan.rs`: pong keeps the host's engine id, advertises its Tailscale addresses, per-run tally for the client), host identity in the login response (`server/connection.rs`: `machine_id` + `addrs`) and its filing under every advertised address on the client (`client.rs` `spread_identity`; `trusted_devices/client.rs` leaves `machine_id` empty since 1.5), `load_lan_peers` event with the discovery tally (`flutter_ffi.rs`), no tray in non-flutter builds, no chat / update check |
 | `src/platform/macos.mm`, `src/virtual_display_manager.rs`, `src/server/display_service.rs`, `src/server/video_service.rs` | dynamic virtual displays on macOS (in-process CGVirtualDisplay, dynamic main, turning physical displays off/on, mirrored-physical mode guard, display topology hash) |
