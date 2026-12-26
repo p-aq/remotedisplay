@@ -18,6 +18,9 @@ struct TwoFactorSheet: View {
     @State private var message = ""
     @State private var failed = false
     @State private var done = false
+    /// The pasteboard's change count after *Copy*: the key is cleared from it when the sheet
+    /// closes, or after a minute, if nothing was copied since.
+    @State private var copied: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -40,8 +43,9 @@ struct TwoFactorSheet: View {
                                 .textSelection(.enabled)
                                 .frame(width: 140, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Button { Self.copyConcealed(key.secret) } label: { Image(systemName: "doc.on.doc") }
-                                .buttonStyle(.plain).help("Copy")
+                            Button { copy(key.secret) } label: { Image(systemName: "doc.on.doc") }
+                                .buttonStyle(.plain)
+                                .help("Copy (cleared from the clipboard when this closes, or after a minute)")
                         }
                         Text("\(key.issuer) · \(key.account)\nTime-based, 6 digits, every 30 seconds")
                             .font(.caption).foregroundStyle(.secondary)
@@ -84,6 +88,7 @@ struct TwoFactorSheet: View {
         .padding(20)
         .frame(minWidth: 380)
         .onAppear(perform: begin)
+        .onDisappear(perform: clearCopied)
     }
 
     private func begin() {
@@ -116,8 +121,9 @@ struct TwoFactorSheet: View {
                 if error.contains("start") { key = nil; qr = nil }
             } else {
                 done = true
-                // The QR code and the key stay off the screen from now on.
+                // The QR code and the key stay off the screen, and the clipboard, from now on.
                 key = nil; qr = nil; code = ""
+                clearCopied()
                 message = "Two-factor login is on. Devices that connect now need the password and a code from your authenticator app."
             }
         }
@@ -125,7 +131,27 @@ struct TwoFactorSheet: View {
 
     private func close() {
         key = nil; qr = nil; code = ""
+        clearCopied()
         isPresented = false
+    }
+
+    private func copy(_ secret: String) {
+        let count = Self.copyConcealed(secret)
+        copied = count
+        // A session with clipboard sharing on sends the clipboard to its controller: keep the
+        // key there no longer than it takes to paste it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { Self.clear(ifStill: count) }
+    }
+
+    private func clearCopied() {
+        if let copied { Self.clear(ifStill: copied) }
+        copied = nil
+    }
+
+    /// Empties the clipboard if it still holds what *Copy* put there.
+    private static func clear(ifStill count: Int) {
+        let pasteboard = NSPasteboard.general
+        if pasteboard.changeCount == count { pasteboard.clearContents() }
     }
 
     /// "ABCD EFGH …": easier to type.
@@ -139,13 +165,14 @@ struct TwoFactorSheet: View {
 
     /// Marked concealed for clipboard managers, and kept off Universal Clipboard, as the
     /// password sheet does.
-    private static func copyConcealed(_ text: String) {
+    private static func copyConcealed(_ text: String) -> Int {
         let pasteboard = NSPasteboard.general
         pasteboard.prepareForNewContents(with: .currentHostOnly)
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
         item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pasteboard.writeObjects([item])
+        return pasteboard.changeCount
     }
 
     /// The otpauth:// URL as a QR code, made here (CoreImage), never by a web service.
