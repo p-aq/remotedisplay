@@ -13,6 +13,10 @@ use std::sync::{atomic::Ordering, mpsc, Arc};
 
 /// Frames waiting for the decode thread; beyond this, new ones are dropped.
 const QUEUE: usize = 50;
+/// The largest Opus packet queued. An encoder at Opus's highest rate (510 kbit/s) makes
+/// under 8 KB for its longest frame (120 ms), so this refuses nothing real, and the queue
+/// holds at most `QUEUE` × this, 800 KiB (decision 0047).
+const MAX_PACKET: usize = 16 * 1024;
 
 enum Audio {
     Format(AudioFormat),
@@ -143,6 +147,10 @@ impl<O: Send> MicFeed for MicThread<O> {
     }
 
     fn frame(&mut self, frame: AudioFrame) {
+        if frame.data.len() > MAX_PACKET {
+            self.queue_drops += 1;
+            return;
+        }
         self.send(Audio::Frame(frame));
     }
 }
@@ -286,6 +294,23 @@ mod tests {
         // The tone was 0.3: Opus and the move to stereo keep the level.
         assert!((0.25..0.35).contains(&peak), "peak {peak}");
         assert!(out.chunks(2).all(|lr| lr[0] == lr[1]), "both channels");
+    }
+
+    #[test]
+    fn an_oversized_packet_is_not_queued() {
+        let (w, r, stats) = jitter(RATE, 2);
+        let mut feed = MicThread::spawn(RATE, 2, w, stats, ()).unwrap();
+        feed.format(format(RATE, 1));
+        feed.frame(AudioFrame {
+            data: vec![0u8; MAX_PACKET + 1].into(),
+            ..Default::default()
+        });
+        assert_eq!(feed.queue_drops, 1, "counted as not taken");
+        for f in opus_frames(RATE, 1, 20) {
+            feed.frame(f);
+        }
+        wait_for(&r, ms(20));
+        assert_eq!(r.waiting(), ms(20), "the real frames still play");
     }
 
     #[test]

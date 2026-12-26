@@ -24,7 +24,8 @@ endorsed by Remote Display's author.
 - **BlackHole** — https://github.com/ExistentialAudio/BlackHole — Copyright ©
   Existential Audio Inc., licensed under the GNU GPL-3.0, which section 13 of the AGPL-3.0
   lets us combine with. `server-mac/AudioDriver/BlackHole/` is BlackHole.c and its LICENSE at
-  v0.7.2 (commit `561d934`), unmodified; Remote Display Microphone is built from it with our
+  v0.7.3 (commit `fd80bb0`; `SOURCE.md` there gives the full commit and the file's SHA-256),
+  unmodified; Remote Display Microphone is built from it with our
   own names and constants. Its LICENSE reserves the BlackHole name and branding. The device
   that users pick, its manufacturer and its bundle carry our names instead, but the compiled
   driver keeps the names that BlackHole's build constants don't cover: its function names

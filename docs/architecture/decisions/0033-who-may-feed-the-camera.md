@@ -2,6 +2,8 @@
 
 - **Status:** Accepted, 2026-11-21 (issue #2): option 2 for who feeds the camera, and
   option A for a camera that appears after the engine started; see "Outcome" below.
+  Updated by [0047](0047-device-forwarding-robustness.md) (2026-12-26): the extension first
+  asks the kernel how the feeder was signed, and option 2 applies only where it can't.
   Proposed 2026-11-20, after the camera session of 2026-11-19.
 - **Original design:** Changes decision 0019's rule "Only `remotedisplayd` may feed the
   sink", whose two checks don't work on a real Mac. The goal stays the same: no other

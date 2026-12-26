@@ -105,9 +105,13 @@ final class ServerController {
     /// row and the menu say so until the owner dismisses it. Kept across launches.
     var cameraUpdated = UserDefaults.standard.bool(forKey: ServerController.cameraUpdatedKey)
     static let cameraUpdatedKey = "cameraExtensionUpdated"
-    /// The program feeding Remote Display Camera when it isn't the engine: the extension
-    /// lets any program feed it, one at a time (decision 0033, option 2). Nil otherwise.
+    /// The program feeding Remote Display Camera when it isn't the engine: where the kernel
+    /// can't tell the extension who feeds it, it lets any program, one at a time (decisions
+    /// 0033 and 0047). Nil otherwise.
     var otherCameraFeeder: String?
+    /// A program other than the engine playing into Remote Display Microphone: its driver
+    /// lets any program (decision 0047). Nil otherwise.
+    var otherMicrophoneFeeder: String?
     /// When Remote Display Camera last became installed in this launch. The app leaves
     /// CoreMediaIO alone until it has been for a few seconds, so its first lookup sees the
     /// device: a process already using CoreMediaIO may never get one that appears later
@@ -440,8 +444,9 @@ final class ServerController {
         }
         // A file left behind by a stopped engine names no one.
         let forwarding = serviceRunning ? readForwarding() : [:]
-        cameraSender = forwarding["camera"]
-        microphoneSender = forwarding["microphone"]
+        // The controller chose its name: shown as the sessions list shows it (decision 0047).
+        cameraSender = forwarding["camera"].map { Self.displayName($0) ?? "a controller" }
+        microphoneSender = forwarding["microphone"].map { Self.displayName($0) ?? "a controller" }
         // TCC caches Screen Recording per process: neither the already-running engine
         // nor this app sees a permission just granted. While something's missing, ask a
         // FRESH process (`rdmcd --check-perms`); if it's already granted,
@@ -470,6 +475,7 @@ final class ServerController {
         cameraExtension.refresh()
         microphoneDriver.refresh()
         refreshCameraFeeder()
+        refreshMicrophoneFeeder()
 
         // If a permission flipped from NO to YES, restart the engine so it starts with
         // the permission already in effect.
@@ -492,11 +498,27 @@ final class ServerController {
         var other: String?
         if cameraState == .installed, let since = cameraInstalledAt, Date().timeIntervalSince(since) >= 5,
            let pid = CameraFeeder.pid(), pid != enginePid() {
-            other = CameraFeeder.programName(pid)
+            other = Self.displayName(CameraFeeder.programName(pid)) ?? "pid \(pid)"
         }
         if other != otherCameraFeeder {
             NSLog("[remotedisplay] camera feeder other than the engine: %@", other ?? "none")
             otherCameraFeeder = other
+        }
+    }
+
+    /// Asks Core Audio who plays into Remote Display Microphone's feeder, once it is installed,
+    /// and names the first program that isn't the engine.
+    private func refreshMicrophoneFeeder() {
+        var other: String?
+        if microphoneState == .installed {
+            let engine = enginePid()
+            if let pid = MicrophoneFeeder.pids().first(where: { $0 != engine }) {
+                other = Self.displayName(CameraFeeder.programName(pid)) ?? "pid \(pid)"
+            }
+        }
+        if other != otherMicrophoneFeeder {
+            NSLog("[remotedisplay] microphone feeder other than the engine: %@", other ?? "none")
+            otherMicrophoneFeeder = other
         }
     }
 

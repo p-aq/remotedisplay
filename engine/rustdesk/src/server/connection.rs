@@ -4932,6 +4932,12 @@ impl Connection<'_> {
             let key = display.map(|d| d as i64).unwrap_or(-1);
             let mut last = REFRESH_LIMITER.lock().unwrap();
             let now = std::time::Instant::now();
+            // Only the last 1.5 s matter, and no Mac has 32 displays: a controller's display
+            // numbers can't grow the map (decision 0047).
+            last.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_millis(1500));
+            if last.len() >= 32 && !last.contains_key(&key) {
+                return;
+            }
             if let Some(t) = last.get(&key) {
                 if now.duration_since(*t) < std::time::Duration::from_millis(1500) {
                     log::debug!("#{} refresh of display {key} dropped: another one {} ms ago", self.inner.id(), now.duration_since(*t).as_millis());

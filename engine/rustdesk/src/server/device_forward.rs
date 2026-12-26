@@ -105,12 +105,18 @@ impl Default for Sinks {
                 }
             }),
             open_camera: Box::new(|_, _, fps| {
+                // An earlier feed's thread may still be closing the sink, and its close
+                // would stop the stream this one opens (decision 0047).
+                if !DECODERS.wait(CLOSE_WAIT) {
+                    hbb_common::bail!("an earlier camera feed is still closing the sink");
+                }
                 let mut sink = sink::Feed::open(fps)?;
-                Ok(
-                    Box::new(DecodeThread::spawn(move |annex_b, capture_time_us| {
+                Ok(Box::new(DecodeThread::spawn(
+                    &DECODERS,
+                    move |annex_b, capture_time_us| {
                         sink.push(annex_b, capture_time_us) == Outcome::Decoded
-                    })?) as Box<dyn Feed>,
-                )
+                    },
+                )?) as Box<dyn Feed>)
             }),
             mic_status: Box::new(|| {
                 if mic_sink_present() {
@@ -175,6 +181,53 @@ fn once_a_second(last: &Mutex<Option<(Instant, bool)>>, ask: impl FnOnce() -> bo
 /// Decoded frames waiting for the decode thread. When it's busy, the frame is dropped
 /// and so is everything up to the next key frame.
 const DECODE_QUEUE: usize = 2;
+/// The largest access unit the camera sink decodes (`kMaxAccessUnitBytes` in
+/// `macos_camera_sink.mm`); a larger one is refused before it is copied.
+const MAX_ACCESS_UNIT: usize = 4 * 1024 * 1024;
+/// How long a new camera feed waits for an earlier one's thread to close the sink.
+#[cfg(target_os = "macos")]
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// Camera decode threads that haven't ended yet. A forward that ends doesn't wait for its
+/// thread, which may be stuck in the decoder; a new feed waits for them instead, for at
+/// most `CLOSE_WAIT`, then fails cleanly (decision 0047).
+#[derive(Default)]
+struct Decoders {
+    running: Mutex<usize>,
+    ended: std::sync::Condvar,
+}
+
+/// One running decode thread, counted until it is dropped, after the thread's sink.
+struct Running(Arc<Decoders>);
+
+impl Decoders {
+    fn start(self: &Arc<Self>) -> Running {
+        *self.running.lock().unwrap() += 1;
+        Running(self.clone())
+    }
+
+    /// True once no decode thread runs, false if one still does after `timeout`.
+    fn wait(&self, timeout: Duration) -> bool {
+        let running = self.running.lock().unwrap();
+        let (running, _) = self
+            .ended
+            .wait_timeout_while(running, timeout, |n| *n > 0)
+            .unwrap();
+        *running == 0
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        *self.0.running.lock().unwrap() -= 1;
+        self.0.ended.notify_all();
+    }
+}
+
+#[cfg(target_os = "macos")]
+lazy_static::lazy_static! {
+    static ref DECODERS: Arc<Decoders> = Default::default();
+}
 
 struct Unit {
     annex_b: Vec<u8>,
@@ -189,7 +242,6 @@ struct Unit {
 /// and with it the sink.
 struct DecodeThread {
     tx: Option<std::sync::mpsc::SyncSender<Unit>>,
-    thread: Option<std::thread::JoinHandle<()>>,
     /// Set by either side when the picture is broken until the next key frame.
     need_key: Arc<std::sync::atomic::AtomicBool>,
     /// A unit was dropped; the next one queued says so.
@@ -200,14 +252,19 @@ struct DecodeThread {
 
 impl DecodeThread {
     /// `push(annex_b, capture_time_us)` decodes one unit and returns whether it showed.
-    fn spawn(mut push: impl FnMut(&[u8], i64) -> bool + Send + 'static) -> ResultType<Self> {
+    /// The thread counts in `decoders` until it has dropped `push`, and with it the sink.
+    fn spawn(
+        decoders: &Arc<Decoders>,
+        mut push: impl FnMut(&[u8], i64) -> bool + Send + 'static,
+    ) -> ResultType<Self> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let (tx, rx) = std::sync::mpsc::sync_channel::<Unit>(DECODE_QUEUE);
         let need_key = Arc::new(AtomicBool::new(false));
         let need = need_key.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
-        let thread = std::thread::Builder::new()
+        let running = decoders.start();
+        std::thread::Builder::new()
             .name("camera-decode".to_owned())
             .spawn(move || {
                 let mut waiting_for_key = false;
@@ -229,10 +286,11 @@ impl DecodeThread {
                         need.store(true, Ordering::Release);
                     }
                 }
+                drop(push);
+                drop(running);
             })?;
         Ok(Self {
             tx: Some(tx),
-            thread: Some(thread),
             need_key,
             gap: false,
             stopped,
@@ -243,6 +301,11 @@ impl DecodeThread {
 impl Feed for DecodeThread {
     fn feed(&mut self, annex_b: &[u8], key: bool, capture_time_us: i64) -> bool {
         use std::sync::atomic::Ordering;
+        if annex_b.len() > MAX_ACCESS_UNIT {
+            // The decoder would refuse it too: nothing shows until the next key frame.
+            self.gap = true;
+            return false;
+        }
         if let Some(tx) = &self.tx {
             let unit = Unit {
                 annex_b: annex_b.to_vec(),
@@ -263,14 +326,12 @@ impl Feed for DecodeThread {
 
 impl Drop for DecodeThread {
     fn drop(&mut self) {
-        // The thread ends after the unit it's on. The wait keeps a new feed from opening
-        // the sink while this one is still closing it.
+        // The thread ends after the unit it's on, and closes the sink. Nothing waits for
+        // it here, so a stuck decoder can't hold up the connection; the next feed waits
+        // in `Decoders` instead, and the thread owns everything it uses.
         self.stopped
             .store(true, std::sync::atomic::Ordering::Release);
         self.tx = None;
-        if let Some(thread) = self.thread.take() {
-            thread.join().ok();
-        }
     }
 }
 
@@ -530,6 +591,11 @@ impl Forwards {
     }
 
     pub fn on_audio_frame(&mut self, frame: AudioFrame) {
+        // The owner's switch, on every frame as for the camera; the tick then ends the
+        // forward and tells the controller.
+        if self.mic.is_some() && !(self.sinks.allowed)() {
+            return;
+        }
         if let Some(mic) = self.mic.as_mut().map(|m| m.get_mut().unwrap()) {
             self.mic_frames += 1;
             mic.frame(frame);
@@ -600,10 +666,8 @@ impl Forwards {
     }
 
     fn stop_camera(&mut self, why: &str) {
-        // The feed is dropped at the end of this condition, before the camera is freed:
-        // dropping it waits for its decode thread to close the sink (at most the unit in
-        // progress), and that close would also stop the stream of a feed another
-        // controller opened in the meantime.
+        // Dropping the feed doesn't wait for its decode thread to close the sink; the
+        // next feed, from any controller, waits for that before it opens (`Decoders`).
         if self.camera.take().is_some() {
             log::info!(
                 "Camera forward from connection {} stopped ({}): {} frames, {} dropped",
@@ -1215,6 +1279,18 @@ mod tests {
     }
 
     #[test]
+    fn no_audio_reaches_the_microphone_once_the_owner_switches_off() {
+        let senders = Senders::default();
+        let h = mic_host();
+        let mut conn = connection(1, &h, &senders);
+        conn.on_message(mic_on());
+        conn.on_audio_frame(audio_frame(1));
+        h.allowed.store(false, Ordering::SeqCst);
+        conn.on_audio_frame(audio_frame(2));
+        assert_eq!(*h.heard.lock().unwrap(), ["frame 1"], "before the tick ends it");
+    }
+
+    #[test]
     fn another_microphone_from_the_same_controller_starts_afresh() {
         let senders = Senders::default();
         let h = mic_host();
@@ -1292,9 +1368,18 @@ mod tests {
         shows: Arc<AtomicBool>,
         hold: Arc<Mutex<()>>,
     ) -> (DecodeThread, Arc<Mutex<Vec<i64>>>) {
+        decode_thread_in(&Default::default(), shows, hold)
+    }
+
+    /// The same, counted in `decoders`.
+    fn decode_thread_in(
+        decoders: &Arc<Decoders>,
+        shows: Arc<AtomicBool>,
+        hold: Arc<Mutex<()>>,
+    ) -> (DecodeThread, Arc<Mutex<Vec<i64>>>) {
         let seen: Arc<Mutex<Vec<i64>>> = Default::default();
         let record = seen.clone();
-        let thread = DecodeThread::spawn(move |_, capture_time_us| {
+        let thread = DecodeThread::spawn(decoders, move |_, capture_time_us| {
             let _held = hold.lock().unwrap();
             record.lock().unwrap().push(capture_time_us);
             shows.load(Ordering::SeqCst)
@@ -1377,18 +1462,55 @@ mod tests {
 
     #[test]
     fn units_still_queued_are_not_decoded_after_the_feed_is_dropped() {
+        let decoders: Arc<Decoders> = Default::default();
         let hold: Arc<Mutex<()>> = Default::default();
-        let (mut thread, seen) = decode_thread(Arc::new(AtomicBool::new(true)), hold.clone());
+        let (mut thread, seen) =
+            decode_thread_in(&decoders, Arc::new(AtomicBool::new(true)), hold.clone());
         let held = hold.lock().unwrap();
         thread.feed(&[], true, 1);
         std::thread::sleep(Duration::from_millis(50));
         thread.feed(&[], false, 2);
         thread.feed(&[], false, 3);
-        // Dropping waits for the thread, which waits for `held`.
-        let dropper = std::thread::spawn(move || drop(thread));
-        std::thread::sleep(Duration::from_millis(50));
+        drop(thread);
         drop(held);
-        dropper.join().unwrap();
+        assert!(decoders.wait(Duration::from_secs(2)), "the thread ended");
         assert_eq!(*seen.lock().unwrap(), [1], "2 and 3 were still queued");
+    }
+
+    #[test]
+    fn ending_a_camera_forward_does_not_wait_for_a_stuck_decoder() {
+        let decoders: Arc<Decoders> = Default::default();
+        let hold: Arc<Mutex<()>> = Default::default();
+        let (mut thread, seen) =
+            decode_thread_in(&decoders, Arc::new(AtomicBool::new(true)), hold.clone());
+        let held = hold.lock().unwrap();
+        thread.feed(&[], true, 1);
+        // In the decoder, waiting for `held`.
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        drop(thread);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "the drop returned while the decoder was stuck"
+        );
+        assert!(
+            !decoders.wait(Duration::from_millis(100)),
+            "a new feed would still wait for it"
+        );
+        drop(held);
+        assert!(decoders.wait(Duration::from_secs(2)), "then it ended");
+        assert_eq!(*seen.lock().unwrap(), [1]);
+    }
+
+    #[test]
+    fn an_access_unit_over_the_limit_never_reaches_the_decoder() {
+        let (mut thread, seen) = decode_thread(Arc::new(AtomicBool::new(true)), Default::default());
+        assert!(thread.feed(&[0, 0, 0, 1, 0x65], true, 1));
+        settle(&seen, 1);
+        let huge = vec![0u8; MAX_ACCESS_UNIT + 1];
+        assert!(!thread.feed(&huge, true, 2), "refused: asks for a key frame");
+        assert!(thread.feed(&[0, 0, 0, 1, 0x65], true, 3));
+        settle(&seen, 2);
+        assert_eq!(*seen.lock().unwrap(), [1, 3]);
     }
 }

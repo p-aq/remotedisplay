@@ -213,9 +213,9 @@ make sign ENGINE_BIN=… APP_PROFILE=server.provisionprofile EXT_PROFILE=camera.
 Without both, or without an identity, the build leaves the extension out and says so.
 
 Remote Display Microphone needs no profile, so every build bundles it. `make driver` builds
-it on its own: BlackHole's unmodified source in `AudioDriver/BlackHole/` (v0.7.2, GPL-3.0),
-compiled universal with the Makefile's constants, the ones the Phase 0 harness measured
-(decisions 0013, 0027). Its version is its own, in `AudioDriver/Info.plist`: bump
+it on its own: BlackHole's unmodified source in `AudioDriver/BlackHole/` (v0.7.3, GPL-3.0;
+`SOURCE.md` there gives the commit and the file's SHA-256), compiled universal with the
+Makefile's constants, the ones the Phase 0 harness measured (decisions 0013, 0027, 0047). Its version is its own, in `AudioDriver/Info.plist`: bump
 `CFBundleVersion` only when the driver changes, since Setup offers *Update…*, and an admin
 prompt, whenever the installed one differs.
 
@@ -349,8 +349,12 @@ Each binary has its own entitlements (decision 0010): `rdmcd` always gets
 with `CameraExtension/Extension.entitlements` (sandbox, app group), and the app gets
 `App.entitlements`: `Entitlements.plist` plus the restricted system-extension install
 entitlement and the app group. Nothing is signed with `--deep`. Without the profiles the app
-keeps `Entitlements.plist`, as before. Only `rdmcd` from the same team may feed the
-camera; the extension checks every sink client (decision 0019). The microphone's driver is
+keeps `Entitlements.plist`, as before. The extension checks every sink client by asking the
+kernel, by pid, how the program was signed: where the kernel answers, only `rdmcd` signed by
+the same team may feed the camera. Where the extension's sandbox forbids the question, any
+program may, one at a time, and the app names one that isn't the engine (decisions 0033,
+0047). Any program may play into Remote Display Microphone; the app names one that isn't the
+engine. The microphone's driver is
 signed on its own too, with its identifier `io.github.p-aq.rdmc.server.mic` and no
 entitlements, before `rdmcd`: coreaudiod loads it, and codesign doesn't count
 `Library/Audio` as nested code, so `--deep` wouldn't sign it.
