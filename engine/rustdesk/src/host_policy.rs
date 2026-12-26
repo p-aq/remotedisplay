@@ -263,6 +263,14 @@ fn set_host_option_in_file(key: &str, value: &str) -> Result<(), String> {
         options = Config::get_options();
         change_host_option(&mut options, key, value)?;
     }
+    // The running engine ends the trusted devices' grants when this switch changes (upstream's
+    // change_options); here too, first, or turning it off and on again would bring them back.
+    if key == keys::OPTION_ENABLE_TRUSTED_DEVICES
+        && Config::get_options().get(key) != options.get(key)
+    {
+        crate::trusted_devices::clear()
+            .map_err(|err| format!("couldn't end the trusted devices' grants: {err}"))?;
+    }
     Config::set_options(options);
     Ok(())
 }
@@ -497,6 +505,17 @@ pub(crate) enum Asked {
 /// which can take as long as the owner takes to answer macOS's check.
 #[tokio::main(flavor = "current_thread")]
 pub(crate) async fn ask_running_to(name: &str, payload: String) -> Asked {
+    ask(name, payload, (OWNER_CHECK_TIMEOUT_SECS as u64 + 10) * 1000).await
+}
+
+/// The same for a question no owner check holds up: an engine from before it, which doesn't
+/// answer, is Refused after two seconds rather than two minutes.
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn ask_running_briefly(name: &str, payload: String) -> Asked {
+    ask(name, payload, 2000).await
+}
+
+async fn ask(name: &str, payload: String, wait: u64) -> Asked {
     use crate::ipc::{connect, Data};
     let mut conn = match connect(1000, "").await {
         Ok(conn) => conn,
@@ -511,7 +530,6 @@ pub(crate) async fn ask_running_to(name: &str, payload: String) -> Asked {
     {
         return Asked::Refused;
     }
-    let wait = (OWNER_CHECK_TIMEOUT_SECS as u64 + 10) * 1000;
     match conn.next_timeout(wait).await {
         Ok(Some(Data::Config((answer, Some(value))))) if answer == name => {
             Asked::Answer(match (value.strip_prefix("N:"), value.strip_prefix("Y:")) {

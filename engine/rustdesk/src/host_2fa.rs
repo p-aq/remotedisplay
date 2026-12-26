@@ -25,6 +25,7 @@ use hbb_common::{
     get_time, log,
 };
 use std::{
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -88,8 +89,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     pending: None,
 });
 
-/// The last code accepted, as (digest of its key, its time step).
-static LAST_USED: Mutex<Option<([u8; 32], u64)>> = Mutex::new(None);
+/// The time step of the last code accepted, by the digest of its key. An entry goes once its
+/// step has left the window, when it can refuse nothing any more.
+type Used = BTreeMap<[u8; 32], u64>;
+static LAST_USED: Mutex<Used> = Mutex::new(BTreeMap::new());
 
 fn new_totp(info: &TOTPInfo) -> Result<TOTP, String> {
     TOTP::new(
@@ -164,7 +167,8 @@ pub fn load_at_start() {
                 Key::Unreadable
             }
         },
-        Ok(None) if !from_file.is_empty() => migrate(&from_file),
+        // The marker first: whatever upstream's option holds, a key that was on and is gone
+        // means no login.
         Ok(None) if marked() => {
             log::error!(
                 "two-factor: the key is gone from the login Keychain; logins need a code no one \
@@ -172,6 +176,7 @@ pub fn load_at_start() {
             );
             Key::Unreadable
         }
+        Ok(None) if !from_file.is_empty() => migrate(&from_file),
         Ok(None) => Key::Off,
         Err(err) if marked() || !from_file.is_empty() => {
             log::error!(
@@ -188,8 +193,9 @@ pub fn load_at_start() {
             Key::Off
         }
     };
-    if !from_file.is_empty() {
-        // Upstream's copy never counts here: the store's is the one in use.
+    if !from_file.is_empty() && matches!(key, Key::On { .. }) {
+        // The store holds the key in use now; upstream's copy never counts here. Until then
+        // the option stays, for the next start to move it.
         Config::set_option("2fa".to_owned(), String::new());
         log::warn!("two-factor: removed upstream's 2fa option from the settings file");
     }
@@ -269,25 +275,42 @@ fn matching_step(totp: &TOTP, code: &str, time: u64) -> Option<u64> {
     })
 }
 
-/// A login's code: right now, and not the code (or an older one) accepted last for this key.
-/// The connection's own limits on wrong codes apply around it.
+/// A login's code: from the key in use now, right now, and not the code (or an older one)
+/// accepted last for that key. The connection's own limits on wrong codes apply around it.
 pub fn check_code(totp: &TOTP, code: &str) -> Result<bool, std::time::SystemTimeError> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    if !still_in_use(STATE.lock().unwrap().key.as_ref(), totp) {
+        log::warn!("two-factor: a code for a key no longer in use was refused");
+        return Ok(false);
+    }
     Ok(accept(totp, code, time, &mut LAST_USED.lock().unwrap()))
 }
 
-fn accept(totp: &TOTP, code: &str, time: u64, last: &mut Option<([u8; 32], u64)>) -> bool {
+/// A connection keeps the key that was in use when its login began. Where this process keeps
+/// the key, that must still be the one: after the key is replaced or turned off, a login that
+/// began before starts again.
+fn still_in_use(kept: Option<&Key>, totp: &TOTP) -> bool {
+    match kept {
+        None => true,
+        Some(Key::On { totp: current, .. }) => {
+            hbb_common::sodiumoxide::utils::memcmp(&digest(current), &digest(totp))
+        }
+        Some(Key::Off) | Some(Key::Unreadable) => false,
+    }
+}
+
+fn accept(totp: &TOTP, code: &str, time: u64, used: &mut Used) -> bool {
     let Some(step) = matching_step(totp, code, time) else {
         return false;
     };
+    let oldest = (time / totp.step).saturating_sub(totp.skew as u64);
+    used.retain(|_, last| *last >= oldest);
     let key = digest(totp);
-    if let Some((used_key, used_step)) = last {
-        if *used_key == key && step <= *used_step {
-            log::warn!("two-factor: a code that was used already was refused");
-            return false;
-        }
+    if used.get(&key).is_some_and(|last| step <= *last) {
+        log::warn!("two-factor: a code that was used already was refused");
+        return false;
     }
-    *last = Some((key, step));
+    used.insert(key, step);
     true
 }
 
@@ -344,7 +367,7 @@ pub(crate) use running::*;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod running {
     use super::*;
-    use crate::host_policy::{ask_running_to, confirm_owner_async, Asked};
+    use crate::host_policy::{ask_running_briefly, ask_running_to, confirm_owner_async, Asked};
 
     /// The main socket's messages: start a set-up, its first code, off, forget the trusted
     /// devices, and the state.
@@ -437,7 +460,7 @@ mod running {
                 state.pending = None;
                 return Err("the set-up waited too long; start it again".to_owned());
             }
-            let mut used = None;
+            let mut used = Used::new();
             if !accept(&pending.totp, code, now_secs(), &mut used) {
                 pending.wrong += 1;
                 if pending.wrong >= PENDING_TRIES {
@@ -449,7 +472,7 @@ mod running {
                     .to_owned());
             }
             // The code that turned it on doesn't log anyone in.
-            *LAST_USED.lock().unwrap() = used;
+            LAST_USED.lock().unwrap().extend(used);
             (
                 pending.info.clone(),
                 pending.totp.clone(),
@@ -515,7 +538,7 @@ mod running {
     /// The state for `--host-options`, from the running `--server`; None when it doesn't
     /// answer.
     pub(crate) fn running_state() -> Option<serde_json::Value> {
-        match ask_running_to(IPC_STATE, String::new()) {
+        match ask_running_briefly(IPC_STATE, String::new()) {
             Asked::Answer(Ok(json)) => serde_json::from_str(&json).ok(),
             _ => None,
         }
@@ -577,7 +600,7 @@ mod tests {
     fn a_code_is_accepted_once() {
         let totp = key();
         let t = 1_800_000_000;
-        let mut last = None;
+        let mut last = Used::new();
         let code = totp.generate(t);
         assert!(accept(&totp, &code, t, &mut last));
         assert!(!accept(&totp, &code, t, &mut last), "the same code twice");
@@ -596,11 +619,11 @@ mod tests {
     fn codes_within_a_step_of_the_clock() {
         let totp = key();
         let t = 1_800_000_000;
-        let mut last = None;
+        let mut last = Used::new();
         assert!(accept(&totp, &totp.generate(t - STEP), t, &mut last));
-        let mut last = None;
+        let mut last = Used::new();
         assert!(accept(&totp, &totp.generate(t + STEP), t, &mut last));
-        let mut last = None;
+        let mut last = Used::new();
         assert!(!accept(&totp, &totp.generate(t + 3 * STEP), t, &mut last));
         assert!(!accept(&totp, &totp.generate(t - 3 * STEP), t, &mut last));
         assert!(!accept(&totp, "", t, &mut last));
@@ -618,9 +641,47 @@ mod tests {
         })
         .unwrap();
         let t = 1_800_000_000;
-        let mut last = None;
+        let mut last = Used::new();
         assert!(accept(&a, &a.generate(t), t, &mut last));
         assert!(accept(&b, &b.generate(t), t, &mut last));
+        // One key's code doesn't clear the other's record.
+        assert!(!accept(&a, &a.generate(t), t, &mut last));
+        assert!(!accept(&b, &b.generate(t), t, &mut last));
+        // Records go once they can refuse nothing.
+        assert!(accept(
+            &a,
+            &a.generate(t + 3 * STEP),
+            t + 3 * STEP,
+            &mut last
+        ));
+        assert_eq!(last.len(), 1);
+    }
+
+    #[test]
+    fn a_login_needs_the_key_in_use_now() {
+        let old = key();
+        let new = new_totp(&TOTPInfo {
+            name: "test".to_owned(),
+            secret: vec![8; 20],
+            digits: DIGITS,
+            created_at: 0,
+        })
+        .unwrap();
+        let on = Key::On {
+            stored: String::new(),
+            totp: new.clone(),
+        };
+        assert!(still_in_use(Some(&on), &new));
+        assert!(
+            !still_in_use(Some(&on), &old),
+            "replaced while the login waited"
+        );
+        assert!(
+            !still_in_use(Some(&Key::Off), &old),
+            "turned off while it waited"
+        );
+        assert!(!still_in_use(Some(&Key::Unreadable), &old));
+        assert!(still_in_use(None, &old), "upstream's option, no store");
     }
 
     #[test]
