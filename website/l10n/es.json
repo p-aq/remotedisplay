@@ -31,7 +31,7 @@
   "feat_profile_title": "iPad con monitor externo",
   "feat_profile_desc": "En un iPad, pon una pantalla del Mac en el monitor conectado y otra en el iPad, con entrada táctil tipo trackpad.",
   "feat_multi_title": "Notarizado y open source",
-  "feat_multi_desc": "El server y el cliente de Mac están firmados con un Developer ID y notarizados por Apple. Todo es AGPL-3.0 en GitHub, construido sobre RustDesk 1.5.5.",
+  "feat_multi_desc": "El server y el cliente de Mac están firmados con un Developer ID y notarizados por Apple. Nuestro código es AGPL-3.0 en GitHub, construido sobre RustDesk 1.5.5; las bibliotecas que incluye conservan sus propias licencias.",
   "feat_private_title": "Privado por construcción",
   "feat_private_desc": "Conexión directa y cifrada en tu LAN o VPN con una contraseña que tú eliges. El cliente comprueba la clave de tu Mac la primera vez y se detiene si alguna vez cambia. Sin cuentas, sin IDs, sin servidores de terceros. Todo es código abierto.",
   "pair_label": "Encaje perfecto",

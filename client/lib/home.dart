@@ -1251,6 +1251,13 @@ class _ClientHomeState extends State<ClientHome>
                     style: TextStyle(color: ui.muted, fontSize: 12)),
                 Text('Built on RustDesk · AGPL-3.0',
                     style: TextStyle(color: ui.muted, fontSize: 12)),
+                // LGPL 2.1 §6: among the notices shown, FFmpeg's, and where
+                // its license is (#106).
+                Text(
+                    'Contains FFmpeg © the FFmpeg developers (LGPL 2.1 or later) '
+                    'and other libraries',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: ui.muted, fontSize: 12)),
               ],
             ),
             const SizedBox(height: 6),
@@ -1267,6 +1274,8 @@ class _ClientHomeState extends State<ClientHome>
                 _aboutLink(ui, 'Issues',
                     'https://github.com/p-aq/remotedisplay/issues'),
                 _aboutLink(ui, 'Original project', 'https://remotedisplay.app'),
+                _aboutLink(ui, 'Licenses',
+                    'https://github.com/p-aq/remotedisplay/blob/HEAD/THIRD-PARTY-LICENSES.txt'),
               ],
             ),
           ],

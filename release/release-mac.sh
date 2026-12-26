@@ -308,11 +308,21 @@ if [ "$UPLOAD" = 1 ]; then
   if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$SHA" ]; then
     echo "ERROR: $TAG in $RELEASE_REPO is commit $TAG_SHA, not $SHA; bump the version"; exit 1
   fi
+  # FFmpeg's source goes beside the binaries that contain it (LGPL 2.1 section 6(d);
+  # THIRD-PARTY-LICENSES.txt says so, #106): the archive the build used, as vcpkg named it,
+  # checked against the SHA-512 that the port pins.
+  FF_PORT="$ROOT/engine/rustdesk/res/vcpkg/ffmpeg"
+  FF_VER="$(sed -n 's/^ *"version": *"\(.*\)",*$/\1/p' "$FF_PORT/vcpkg.json")"
+  FF_SRC="$VCPKG_ROOT/downloads/ffmpeg-ffmpeg-n$FF_VER.tar.gz"
+  FF_SHA="$(awk '$1 == "SHA512" {print $2}' "$FF_PORT/portfile.cmake")"
+  [ -n "$FF_VER" ] && [ -n "$FF_SHA" ] \
+    && [ "$(shasum -a 512 "$FF_SRC" 2>/dev/null | cut -d' ' -f1)" = "$FF_SHA" ] \
+    || { echo "ERROR: $FF_SRC is missing or isn't the archive that $FF_PORT/portfile.cmake pins"; exit 1; }
   if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
     gh release create "$TAG" --repo "$RELEASE_REPO" --target "$SHA" --title "Remote Display MC $VER" --notes "Build $VER."
   fi
   # Upload only THIS version's artifacts (don't overwrite Windows's if they're already there).
   FILES=("$OUT"/RDMC-*"$VER"-*)   # "-*": 1.0.16-paq.1 leaves 1.0.16-paq.10's files out
-  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" --repo "$RELEASE_REPO" --clobber
+  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" "$FF_SRC" --repo "$RELEASE_REPO" --clobber
   echo "uploaded to GitHub Releases ($TAG)"
 fi

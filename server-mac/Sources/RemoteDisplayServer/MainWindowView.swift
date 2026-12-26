@@ -628,6 +628,20 @@ struct MainWindowView: View {
                 Spacer()
                 Text("AGPL-3.0 · built on RustDesk").foregroundStyle(.secondary)
             }
+            // LGPL 2.1 §6: among the notices shown, FFmpeg's, and where its license is (#106).
+            HStack {
+                Text("Libraries")
+                Spacer()
+                Text("FFmpeg © the FFmpeg developers, LGPL 2.1 or later, and others")
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("Their licenses")
+                Spacer()
+                Link("THIRD-PARTY-LICENSES.txt",
+                     destination: URL(string: "https://github.com/p-aq/remotedisplay/blob/HEAD/THIRD-PARTY-LICENSES.txt")!)
+                    .controlSize(.small)
+            }
             // AGPL-3.0 §5(a): a modified version says so, with a date (decision 0036).
             HStack {
                 Text("Modified")

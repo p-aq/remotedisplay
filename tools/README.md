@@ -1,6 +1,6 @@
 # remotedisplay — my fork of RustDesk (serverless, LAN-only)
 
-Our own fork of **RustDesk 1.4.9**. **The fork lives in [`../engine/rustdesk`](../engine/rustdesk)** (Rust
+Our own fork of **RustDesk 1.5.5** (the commit in [`../engine/BASELINE`](../engine/BASELINE)). **The fork lives in [`../engine/rustdesk`](../engine/rustdesk)** (Rust
 code in `engine/rustdesk/src` and `engine/rustdesk/libs`, Flutter UI in `engine/rustdesk/flutter`); this
 `remotedisplay/` folder holds the deployment tooling. Working branch: `remotedisplay`.
 The build commands in this README are run from `engine/rustdesk/` (they used to be the repo root).

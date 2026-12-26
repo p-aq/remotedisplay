@@ -35,13 +35,16 @@ endorsed by Remote Display's author.
   model "BlackHole" and manufacturer "Existential Audio Inc.". Remote Display MC is not
   affiliated with or endorsed by Existential Audio. The server's disk image carries
   BlackHole's LICENSE as `BlackHole-LICENSE.txt`.
-- **Codec libraries** — the engine in both apps contains, compiled in statically,
+- **Codec libraries** — the engine in both Mac apps contains, compiled in statically,
   FFmpeg 7.1.1 (GNU LGPL 2.1 or later), libvpx, aom, libyuv and Opus (built with vcpkg from
   `engine/rustdesk/res/vcpkg/`), and mozjpeg and libwebm (bundled in the `mozjpeg-sys` and
-  `webm-sys` crates), each under its own licence. `THIRD-PARTY-LICENSES.txt`, at the top of
-  the source and in each disk image, has their licences and patent grants, and says where
-  FFmpeg's source and this build's changes to it are. This software is based in part on the
-  work of the Independent JPEG Group.
+  `webm-sys` crates), each under its own licence; a few files in FFmpeg and aom are under MIT,
+  BSD, ISC or zlib terms. The Mac controller also contains **FMDB** (MIT), which the sqflite
+  plugin uses. `THIRD-PARTY-LICENSES.txt`, at the top of the source and in each Mac disk
+  image, has their licences, notices and patent grants, and says where FFmpeg's source and
+  this build's changes to it are. This software is based in part on the work of the
+  Independent JPEG Group. The Windows build, not released yet, uses a GPL build of FFmpeg
+  and has no such file yet (#98).
 - The other Flutter, Rust and third-party dependencies keep their own licenses; see
   the respective `pubspec.yaml`, `Cargo.toml` and `Cargo.lock`, and the license files in
   the tree.
