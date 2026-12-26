@@ -177,7 +177,9 @@ jobs:
 
   server:
     name: Server app build
-    runs-on: macos-15
+    # Universal (arm64 and x86_64) and without the engine, so an Intel Mac builds it as well,
+    # from a pool that Apple-silicon jobs don't wait on. Same macOS and Xcode.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

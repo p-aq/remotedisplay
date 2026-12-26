@@ -118,9 +118,10 @@
   - *Server app build*: `make build camera driver` with no team: the app, the camera extension
     and the microphone driver, unsigned.
 
-  The engine, bridge and server jobs run on macOS 15 (Apple silicon), the oldest the apps
-  support (decision 0038), with the image's Xcode 26.3; the client's, and the scripts', on
-  Linux, since neither depends on the host. Nothing signs, notarizes or publishes there.
+  The engine and bridge jobs run on macOS 15 (Apple silicon), the oldest the apps support
+  (decision 0038), with the image's Xcode 26.3; the server app's on macOS 15 on Intel, since it
+  builds both architectures and needs no engine; the client's, and the scripts', on Linux, since
+  neither depends on the host. Nothing signs, notarizes or publishes there.
   Releases are still built and signed on the owner's Mac with `release/release-mac.sh`. Rust is
   1.81.0, upstream's `MAC_RUST_VERSION`; Flutter is 3.24.5, both as `tools/README.md` pins them.
   Flutter comes from its release archive, checked against the SHA-256 and commit in Flutter's
@@ -303,6 +304,12 @@ renaming a job means updating the ruleset.
     logins reusing one session number skipped the code, as upstream's *recent session* rule
     does (see *Consequences*). The test then gave each connection its own number, as a
     controller does.
+- After the blind review, live again on the fixed engine (its debug build, same scratch home,
+  scratch items deleted first): with the marker set, the item gone and an upstream option that
+  doesn't decrypt, the host said `unreadable`, asked for a code and kept the option; a valid
+  option moved into the keychain, and a code, *Trust this device*, the used code refused again
+  and the token all worked. With the service off, turning trusted devices off and on again
+  (the second step in the file, as an owner's check would) left the old token needing the code.
 - Not tested here: the sheet and the section on screen (the screen was locked), the owner check
-  answered, a real authenticator app, and the controller's code dialog. They are in the round at
-  the Macs.
+  answered (so no key replaced or turned off while a login waits), a real authenticator app, and
+  the controller's code dialog. They are in the round at the Macs.
