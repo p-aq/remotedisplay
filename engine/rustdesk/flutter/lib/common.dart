@@ -2273,7 +2273,8 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
+    // remotedisplay: never the query, which may hold a password (decision 0046).
+    print("initialLink: ${initialLink?.split('?').first}");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2300,7 +2301,9 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
+    // remotedisplay: never the query, which may hold a password (decision 0046).
+    debugPrint("A uri was received: ${uri?.toString().split('?').first}. "
+        "handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
@@ -2329,13 +2332,23 @@ setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
+/// remotedisplay: set by `client/` (HOOKS.md #12). When set, [handleUriLink] hands it every
+/// request it parsed, as command-line arguments, instead of opening a window: [fromLink] is
+/// false only for the arguments this process was launched with (a program on this computer),
+/// true for a link from the system or another app and for what another process forwarded.
+/// The client confirms each one inside the app before anything connects (decision 0046).
+void Function(List<String> args, {required bool fromLink})? uriLinkHook;
+
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   List<String>? args;
+  var fromLink = true;
   if (cmdArgs != null && cmdArgs.isNotEmpty) {
     args = cmdArgs;
+    fromLink = false;
     // rustdesk <uri link>
     if (args[0].startsWith(bind.mainUriPrefixSync())) {
+      fromLink = true;
       final uri = Uri.tryParse(args[0]);
       if (uri != null) {
         args = urlLinkToCmdArgs(uri);
@@ -2355,6 +2368,13 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
 
   if (args.isEmpty) {
     windowOnTop(null);
+    return true;
+  }
+
+  // remotedisplay: the client decides (see uriLinkHook).
+  final hook = uriLinkHook;
+  if (hook != null) {
+    hook(args, fromLink: fromLink);
     return true;
   }
 

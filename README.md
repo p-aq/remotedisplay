@@ -48,7 +48,10 @@ themselves are the Mac's business (add virtual ones with
   other display and never changes the Mac's configuration.
 - **Finds your Mac, at home and away.** Computers on your LAN show up by themselves, and
   once a client has logged in, the Mac tells it its Tailscale address, so it stays reachable
-  from other networks.
+  from other networks. To find them, the controller asks each address of its own /24 (none
+  on a network larger than a /22) at start, on Refresh and when you come back after a
+  minute; its Settings can turn that off, and computers added by address and Tailscale
+  devices still work (decision 0046).
   Pick the network per computer; passwords are remembered per address.
 - **iPad with an external monitor.** Put one of the Mac's displays on the connected
   monitor and keep another on the iPad. Trackpad-style touch input.
@@ -56,10 +59,16 @@ themselves are the Mac's business (add virtual ones with
   (Tailscale works well), with a password you set. With no server to vouch for the Mac, the
   client remembers its key the first time, once you have compared it with the one the server
   shows, and refuses a changed one. Sessions never leave your network. What does: each app
-  asks GitHub for the latest release, which shows GitHub this network's internet address and
-  the app's version. The server app asks at launch and every 6 hours, with an off switch in
-  its window (decision 0045); the controllers ask once each time they start, with no switch
-  yet.
+  asks GitHub (api.github.com) for the latest release, which shows GitHub this network's
+  internet address and the app's name and version; nothing is downloaded. The server app asks
+  at launch and every 6 hours, the controllers once each time they start, and each has a
+  *Check for updates* switch, on until you turn it off (decisions 0045, 0046).
+- **A link asks before it opens anything.** An `rdmc://` link or a command line can only ask
+  the controller for a screen session with an address; the app names the address and waits
+  for *Connect* (*Cancel* is the default), and never uses a password from a link. The
+  controller's Settings also turn off links, and clipboard sharing in sessions (text,
+  formatted text and pictures, both ways), which each session's Input menu changes for that
+  session (decision 0046).
 - **You see who is connected.** When a controller logs in, the Mac shows a notification
   (who, from which address, and whether it is screen control, view only, terminal, file
   transfer or a tunnel), the menu bar icon gets a person while a session is open, and the

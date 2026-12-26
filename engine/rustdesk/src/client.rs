@@ -2997,8 +2997,12 @@ impl LoginConfigHandler {
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
         }
-        let config = self.load_config();
+        let mut config = self.load_config();
         self.remember = !config.password.is_empty();
+        // remotedisplay: every session starts with the controller's clipboard setting, whatever
+        // an earlier session left in the peer file; the session menu changes only the session
+        // in progress (decision 0046).
+        config.disable_clipboard.v = !crate::controller_settings::share_clipboard();
         self.config = config;
 
         let conn_token = conn_token

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:get/get.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/peer_model.dart' show Peer;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -17,9 +18,12 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app_version.dart';
 import 'connect_sheet.dart';
+import 'controller_settings.dart';
 import 'first_frame.dart';
 import 'home_ui.dart';
+import 'link_gate.dart';
 import 'machines.dart';
+import 'settings_sheet.dart';
 import 'update_check.dart';
 
 import 'session/mobile_session.dart';
@@ -138,6 +142,13 @@ class _ClientHomeState extends State<ClientHome>
   bool _showUnreachable = false;
   // Bumped on every change the sheets should redraw for.
   final _rev = ValueNotifier<int>(0);
+  // The app is in front (desktop) or on screen (mobile): the 20-second re-check of the
+  // known addresses runs only then (decision 0046).
+  bool _active = true;
+  // When the last discovery run started: coming back to the app starts a new one only
+  // after [_rescanAfter]; before that it re-checks the known addresses.
+  DateTime? _lastScan;
+  static const _rescanAfter = Duration(seconds: 60);
 
   @override
   void initState() {
@@ -189,7 +200,7 @@ class _ClientHomeState extends State<ClientHome>
     bind.mainLoadRecentPeers(); // identity (real hostname) of already-connected IPs
     _refresh();
     _probeTimer = Timer.periodic(_probeEvery, (_) {
-      if (!_connecting) _probeAll();
+      if (!_connecting && _active) _probeAll();
       // macOS's own prompt may still be waiting, which reads as "denied": ask
       // again until it's allowed, as the server app does.
       if (_localNetwork == LocalNetworkAccess.denied) {
@@ -197,9 +208,10 @@ class _ClientHomeState extends State<ClientHome>
         _checkLocalNetwork();
       }
     });
-    // Deep links on mobile (rdmc://connection/new/<host>?password=…):
-    // they connect with OUR mobile session. On desktop the engine resolves
-    // them (handleUriLink in main.dart), here only the mobile flow.
+    // Links and command-line requests, confirmed here before anything connects
+    // (decision 0046). On desktop the engine's handleUriLink hands them to the
+    // gate (main.dart); on mobile the home reads the links itself.
+    LinkGate.attach(_onLink);
     if (!isDesktop) _initDeepLinks();
   }
 
@@ -217,20 +229,68 @@ class _ClientHomeState extends State<ClientHome>
     } catch (_) {}
   }
 
+  /// The engine's link forms (rdmc://connection/new/<address>, …), through the
+  /// same gate as on desktop: confirmed first, and a password in the link is
+  /// never used.
   void _handleDeepLink(String link) {
     final uri = Uri.tryParse(link);
     if (uri == null) return;
-    // Same format as the engine: rdmc://connection/new/<id>?password=…
-    final segs = uri.pathSegments;
-    String? id;
-    if (uri.host == 'connection' &&
-        segs.length >= 2 &&
-        segs.first == 'new') {
-      id = segs[1];
+    final args = mobileLinkArgs(uri);
+    if (args == null) return;
+    LinkGate.submit(parseLinkArgs(args, fromLink: true));
+  }
+
+  /// A request from a link or the command line: refused with a notice, or
+  /// asked about in the app, naming the address, before anything connects.
+  Future<void> _onLink(LinkRequest r) async {
+    // A request that waited for the home arrives from initState: let the
+    // first frame finish before a dialog goes up.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (isDesktop) {
+      // A link launch no longer hides the home: the question needs a window.
+      try {
+        await windowManager.show();
+        await windowManager.focus();
+      } catch (_) {}
     }
-    if (id == null || id.isEmpty) return;
-    final pw = uri.queryParameters['password'];
-    _connect(id, password: (pw?.isEmpty ?? true) ? null : pw);
+    if (!mounted) return;
+    final verdict = decideLink(r, linksOn: ControllerSettings.links);
+    if (!verdict.ask) {
+      debugPrint('[links] refused: $r');
+      await showLinkRefusal(context, verdict.refusal!);
+      return;
+    }
+    final info = await _linkTargetInfo(r.target);
+    if (!mounted) return;
+    debugPrint('[links] asking: $r');
+    final ok = await confirmLink(context, r, info);
+    debugPrint('[links] ${ok ? 'Connect' : 'cancelled'}: $r');
+    if (!ok || !mounted) return;
+    // A command-line password is used for this session only; a link's never.
+    await _connect(r.target, password: r.password, remember: false);
+  }
+
+  /// What the confirmation says about [target]. The name a computer gives
+  /// itself is shown only once its key is pinned: an unknown host can call
+  /// itself anything.
+  Future<LinkTargetInfo> _linkTargetInfo(String target) async {
+    Peer? recent;
+    for (final p in gFFI.recentPeersModel.peers) {
+      if (p.id == target) recent = p;
+    }
+    final pinned = recent != null && recent.hostKey.isNotEmpty;
+    String? name;
+    if (pinned) {
+      for (final m in _machines()) {
+        if (m.route(target) != null) name = m.name;
+      }
+    }
+    var saved = false;
+    try {
+      saved = await bind.mainPeerHasPassword(id: target);
+    } catch (_) {}
+    return LinkTargetInfo(name: name, savedPassword: saved, keyPinned: pinned);
   }
 
   @override
@@ -240,6 +300,7 @@ class _ClientHomeState extends State<ClientHome>
     gFFI.lanPeersModel.removeListener(_onPeersChanged);
     gFFI.recentPeersModel.removeListener(_onPeersChanged);
     platformFFI.unregisterEventHandler(_lanPeersEvent, _discoveryHandler);
+    LinkGate.detach(_onLink);
     _linkSub?.cancel();
     _scanTimer?.cancel();
     _probeTimer?.cancel();
@@ -273,10 +334,20 @@ class _ClientHomeState extends State<ClientHome>
   /// user may also have just flipped the Local Network switch in System
   /// Settings: ask again, but only when that could change what the home
   /// shows (each check briefly advertises a Bonjour service on the network).
+  /// Coming back within a minute of the last scan re-checks the known
+  /// addresses only (decision 0046): switching apps is not a reason to ask
+  /// the whole network again.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _active = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed && !_connecting) {
-      _refresh();
+      final last = _lastScan;
+      if (last == null || DateTime.now().difference(last) >= _rescanAfter) {
+        _refresh();
+      } else {
+        _probeAll();
+        _refreshSaved();
+      }
       if (_localNetwork != LocalNetworkAccess.allowed ||
           !_machines().any((m) => m.available)) {
         _localNetworkCheck.newRound();
@@ -415,6 +486,7 @@ class _ClientHomeState extends State<ClientHome>
 
   void _discover() {
     if (_scanning) return;
+    _lastScan = DateTime.now();
     setState(() => _scanning = true);
     _localNetworkCheck.newRound();
     bind.mainDiscover();
@@ -473,8 +545,16 @@ class _ClientHomeState extends State<ClientHome>
     return 21118;
   }
 
+  /// The engine's discovered peers the home uses: all of them while finding
+  /// computers on this network is on; with it off (Settings), only Tailscale
+  /// addresses, so a LAN address an earlier scan found is neither listed nor
+  /// re-checked (decision 0046). Addresses added by hand or connected to stay.
+  List<Peer> get _discovered => ControllerSettings.lanScan
+      ? gFFI.lanPeersModel.peers
+      : gFFI.lanPeersModel.peers.where((p) => _isTailscale(p.id)).toList();
+
   Set<String> _knownIps() => {
-        ...gFFI.lanPeersModel.peers.map((p) => p.id),
+        ..._discovered.map((p) => p.id),
         ...gFFI.recentPeersModel.peers.map((p) => p.id),
         ..._manual.keys,
       }..removeWhere((ip) => ip.isEmpty || _tsSelf.contains(ip));
@@ -488,7 +568,7 @@ class _ClientHomeState extends State<ClientHome>
   Future<void> _probeNew() => _probe({
         for (final ip in _knownIps())
           if (!_reach.containsKey(ip)) ip,
-        for (final p in gFFI.lanPeersModel.peers)
+        for (final p in _discovered)
           if (p.online &&
               _reach[p.id] == false &&
               !_probing.contains(p.id) &&
@@ -898,7 +978,7 @@ class _ClientHomeState extends State<ClientHome>
   /// Groups every known address into machines (1 card per computer); the
   /// rules live in `machines.dart` (`groupMachines`) so they can be tested.
   List<Machine> _machines() => groupMachines(GroupingInput(
-        discovered: gFFI.lanPeersModel.peers,
+        discovered: _discovered,
         recent: gFFI.recentPeersModel.peers,
         manual: _manual,
         fingerprints: _fp,
@@ -1074,8 +1154,35 @@ class _ClientHomeState extends State<ClientHome>
                   style: TextStyle(color: ui.muted, fontSize: 13.5)),
             ],
           ),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: _openAppSettings,
+            icon: Icon(Icons.tune_rounded, size: 20, color: ui.muted),
+          ),
         ],
       );
+
+  /// The app's own Settings: the network scan, the clipboard, links and the
+  /// update check (decision 0046).
+  Future<void> _openAppSettings() async {
+    final ui = HomeUi(Theme.of(context).brightness == Brightness.dark);
+    await _showSheet((ctx) => SettingsSheet(ui: ui, onChanged: _onSettingChanged));
+  }
+
+  void _onSettingChanged(String key, bool on) {
+    if (key == ControllerSettings.lanScanKey) {
+      if (mounted) setState(() {});
+      _bump();
+      if (on) _refresh();
+    } else if (key == ControllerSettings.updateCheckKey) {
+      if (on) {
+        UpdateCheck.run();
+      } else {
+        UpdateCheck.available.value = null;
+      }
+    }
+  }
 
   /// Bottom strip: version (so a screenshot always tells which build), the
   /// links (source — AGPL §13: users interacting over the network must be
@@ -1177,7 +1284,10 @@ class _ClientHomeState extends State<ClientHome>
           height: 12,
           child: CircularProgressIndicator(strokeWidth: 1.5, color: ui.muted))
       : Tooltip(
-          message: 'Refresh: scan the network and re-check every address',
+          message: ControllerSettings.lanScan
+              ? 'Refresh: scan the network and re-check every address'
+              : 'Refresh: re-check every address (finding computers on this '
+                  'network is off in Settings)',
           child: InkWell(
             borderRadius: BorderRadius.circular(6),
             onTap: _refresh,
@@ -1262,10 +1372,36 @@ class _ClientHomeState extends State<ClientHome>
         if (unreachable.isNotEmpty && !unknown)
           _unreachableNote(ui, unreachable.length),
         if (networkNote != null) _localNetworkLine(ui, networkNote),
-        if (_discoveryBlocked) _discoveryNote(ui),
+        if (_discoveryBlocked && ControllerSettings.lanScan) _discoveryNote(ui),
+        if (!ControllerSettings.lanScan) _scanOffNote(ui),
       ],
     );
   }
+
+  /// One muted line while finding computers on this network is off (Settings).
+  Widget _scanOffNote(HomeUi ui) => Padding(
+        padding:
+            EdgeInsets.symmetric(horizontal: 6, vertical: isDesktop ? 6 : 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(Icons.portable_wifi_off_rounded,
+                  size: 14, color: ui.muted.withOpacity(0.8)),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Finding computers on this network is off (Settings). Computers '
+                'you added by address, the ones you connected to and your '
+                'Tailscale devices are still checked.',
+                style: TextStyle(color: ui.muted, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      );
 
   /// One muted line, with Open Settings: some computers show (over Tailscale,
   /// say), but macOS keeps the app off the local network, so the ones there

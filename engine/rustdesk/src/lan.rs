@@ -260,8 +260,12 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     msg_out.set_peer_discovery(peer);
     let out = msg_out.write_to_bytes()?;
     let maddr = SocketAddr::from(([255, 255, 255, 255], get_broadcast_port()));
-    for socket in &sockets {
-        allow_err!(socket.send_to(&out, maddr));
+    // remotedisplay: no broadcast when the controller's "Find computers on this network" is off
+    // (decision 0046); the sockets still take the Tailscale replies.
+    if crate::controller_settings::lan_scan() {
+        for socket in &sockets {
+            allow_err!(socket.send_to(&out, maddr));
+        }
     }
     // remotedisplay: in addition to the broadcast, UNICAST ping each host in the
     // local subnets (and Tailscale peers). Covers iOS, where broadcast is
@@ -722,11 +726,89 @@ fn local_ipv4_networks() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     out
 }
 
+/// The local hosts one interface's subnet adds to the scan (decision 0046): every host of a
+/// /24 or smaller subnet; on a /22 or /23 only the hosts of this address's own /24; nothing
+/// on a larger subnet, which is almost always a managed network (office, school,
+/// guest) where a scan reads as an attack. Never this address itself.
+fn subnet_scan_hosts(addr_u: u32, mask_u: u32) -> Vec<u32> {
+    let bits = mask_u.count_ones();
+    if mask_u == 0 || bits < 22 || mask_u.leading_ones() != bits {
+        return Vec::new();
+    }
+    let network = addr_u & mask_u;
+    let broadcast = network | !mask_u;
+    let (mut lo, mut hi) = (network.wrapping_add(1), broadcast);
+    if bits < 24 {
+        let own = addr_u & 0xFFFF_FF00;
+        lo = lo.max(own);
+        hi = hi.min(own | 0xFF);
+        if hi == own | 0xFF && hi != broadcast {
+            // the /24's last address is a host inside the larger subnet
+            hi = hi.wrapping_add(1);
+        }
+    }
+    (lo..hi).filter(|h| *h != addr_u).collect()
+}
+
+#[cfg(test)]
+mod subnet_scan_tests {
+    use super::subnet_scan_hosts;
+    use std::net::Ipv4Addr;
+
+    fn u(s: &str) -> u32 {
+        u32::from(s.parse::<Ipv4Addr>().unwrap())
+    }
+
+    fn hosts(addr: &str, mask: &str) -> Vec<u32> {
+        subnet_scan_hosts(u(addr), u(mask))
+    }
+
+    #[test]
+    fn a_slash_24_is_scanned_whole_without_this_address() {
+        let h = hosts("192.168.1.20", "255.255.255.0");
+        assert_eq!(h.len(), 253);
+        assert_eq!(h.first(), Some(&u("192.168.1.1")));
+        assert_eq!(h.last(), Some(&u("192.168.1.254")));
+        assert!(!h.contains(&u("192.168.1.20")));
+    }
+
+    #[test]
+    fn a_larger_lan_scans_only_its_own_slash_24() {
+        // /22 192.168.0.0-192.168.3.255, this address in the second /24: .0 and .255 there are
+        // hosts of the larger subnet.
+        let h = hosts("192.168.1.20", "255.255.252.0");
+        assert_eq!(h.len(), 255);
+        assert_eq!(h.first(), Some(&u("192.168.1.0")));
+        assert_eq!(h.last(), Some(&u("192.168.1.255")));
+        // first /24 of a /23: the subnet's own network address is left out
+        let h = hosts("10.0.0.7", "255.255.254.0");
+        assert_eq!((h.first(), h.last()), (Some(&u("10.0.0.1")), Some(&u("10.0.0.255"))));
+        assert_eq!(h.len(), 254);
+        // last /24 of a /23: the subnet's broadcast is left out
+        let h = hosts("10.0.1.7", "255.255.254.0");
+        assert_eq!((h.first(), h.last()), (Some(&u("10.0.1.0")), Some(&u("10.0.1.254"))));
+    }
+
+    #[test]
+    fn managed_size_and_odd_subnets_are_not_scanned() {
+        assert!(hosts("10.1.2.3", "255.255.248.0").is_empty()); // /21
+        assert!(hosts("10.1.2.3", "255.255.0.0").is_empty());
+        assert!(hosts("10.1.2.3", "0.0.0.0").is_empty());
+        assert!(hosts("10.1.2.3", "255.0.255.0").is_empty()); // not contiguous
+        assert!(hosts("10.1.2.3", "255.255.255.255").is_empty()); // /32
+        assert!(hosts("10.1.2.2", "255.255.255.254").is_empty()); // /31
+        assert_eq!(hosts("10.1.2.1", "255.255.255.252"), vec![u("10.1.2.2")]); // /30
+    }
+}
+
 fn scan_targets() -> Vec<Ipv4Addr> {
     let mut targets: Vec<Ipv4Addr> = Vec::new();
     let mut seen: HashSet<u32> = HashSet::new();
+    // remotedisplay: the controller's "Find computers on this network" (decision 0046). Off,
+    // only Tailscale peers and the Tailscale addresses already known are asked.
+    let local = crate::controller_settings::lan_scan();
     for (addr, netmask) in local_ipv4_networks() {
-        if addr.is_loopback() || addr.is_unspecified() {
+        if !local || addr.is_loopback() || addr.is_unspecified() {
             continue;
         }
         let addr_u = u32::from(addr);
@@ -734,19 +816,10 @@ fn scan_targets() -> Vec<Ipv4Addr> {
         if is_tailscale_ip(addr_u) {
             continue;
         }
-        let mask_u = u32::from(netmask);
-        // only reasonable subnets (<= /22 => <= 1024 hosts)
-        if mask_u == 0 || mask_u.count_ones() < 22 {
-            continue;
-        }
-        let network = addr_u & mask_u;
-        let broadcast = network | !mask_u;
-        let mut h = network.wrapping_add(1);
-        while h < broadcast {
-            if h != addr_u && seen.insert(h) {
+        for h in subnet_scan_hosts(addr_u, u32::from(netmask)) {
+            if seen.insert(h) {
                 targets.push(Ipv4Addr::from(h));
             }
-            h = h.wrapping_add(1);
         }
     }
     // Tailscale peers (via CLI): probed even if they're on a different network
@@ -786,8 +859,9 @@ fn known_tailscale_ips() -> Vec<Ipv4Addr> {
 }
 
 // throttle: the "Discovered" tab calls discover() on every rebuild;
-// we avoid relaunching the scan (128 threads) more than once every 4s.
+// we avoid relaunching the scan more than once every 4s.
 static LAST_SCAN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const SCAN_WORKERS: usize = 32;
 
 fn spawn_port_scan(tx: UnboundedSender<config::DiscoveryPeer>, run: u32) {
     {
@@ -810,7 +884,9 @@ fn spawn_port_scan(tx: UnboundedSender<config::DiscoveryPeer>, run: u32) {
         port
     );
     let queue = std::sync::Arc::new(std::sync::Mutex::new(targets));
-    let workers = 128usize;
+    // remotedisplay: 32 connections at a time, not 128 (decision 0046): a /24 still takes
+    // under 3 s at 300 ms each, without a burst that reads as a port scan.
+    let workers = SCAN_WORKERS;
     for _ in 0..workers {
         let tx = tx.clone();
         let queue = queue.clone();
