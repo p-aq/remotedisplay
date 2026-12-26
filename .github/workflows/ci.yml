@@ -31,6 +31,10 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # The macOS jobs run on macOS 15, the oldest the apps support (decision 0038), with the
+  # image's Xcode 26.3: macos-26 runners were rarely free in December 2026 (decision 0048).
+  # If an image update drops this Xcode, xcrun says so in the first step that uses it.
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
   scripts:
@@ -53,7 +57,7 @@ jobs:
 
   engine:
     name: Engine tests
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,20 +73,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: engine/rustdesk -> target
-          prefix-key: engine-test
+          prefix-key: engine-test-macos15
       - name: Unit tests (the host's features)
         working-directory: engine/rustdesk
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           # The features rdmcd ships with (server-mac/Makefile); HOME is the runner's own.
-          cargo test --locked --lib --features hwcodec,screencapturekit
+          # The camera test wants a real Mac's encoder (30 frames a second at 720p): the
+          # runner's virtual Mac gave 9. The round at the Macs runs it.
+          cargo test --locked --lib --features hwcodec,screencapturekit -- \
+            --skip platform::macos_camera_capture::capture::sends_the_test_pattern_as_h264
           cargo test --locked --test device_forward_messages --features hwcodec,screencapturekit
           cargo test --locked -p hbb_common --lib config::secret_store
 
   bridge:
     name: Flutter bridge
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,7 +107,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: engine/rustdesk -> target
-          prefix-key: engine-bridge
+          prefix-key: engine-bridge-macos15
       - name: Restore the generator
         id: frb-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -150,7 +157,7 @@ jobs:
   client:
     name: Client analysis and tests
     needs: bridge
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,7 +183,7 @@ jobs:
 
   server:
     name: Server app build
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,6 +193,7 @@ jobs:
         working-directory: server-mac
         run: |
           xcodebuild -version
+          sw_vers -productVersion
           # Universal, unsigned: no team, no signing identity (signing happens on the owner's
           # Mac). The bundle step needs the engine binary, which the engine job doesn't keep.
           make TEAM_ID= SIGN_ID= build camera driver
