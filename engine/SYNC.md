@@ -93,7 +93,7 @@ NOT committed, as upstream: generate it with `flutter_rust_bridge_codegen` 1.80.
 
 ## What is ours (delta summary)
 
-`bash engine/diff.sh --stat` as of 2026-12-25: **88 files (+15,688/−293) on top of upstream
+`bash engine/diff.sh --stat` as of 2026-12-26: **88 files (+15,841/−293) on top of upstream
 1.5.5** (`c8fcee5`), plus 4 files of `libs/hbb_common` (+622/−16) on top of hbb_common@4aa4ed2
 and 2 of `libs/cpal` (+35/−17) on top of cpal@3361bd6: 94 files. Deleting `.gitmodules`, one
 of the 88 (and the hbb_common gitlink, which `diff.sh` doesn't show), is the vendoring
@@ -103,7 +103,7 @@ between the two. Decision 0044 added `src/platform/macos_code_identity.mm`,
 `src/platform/macos_identity.rs`, `src/ui_cm_interface.rs`, `src/whiteboard/server.rs` and
 `libs/hbb_common/src/config/secret_store.rs`. Decision 0045 added `src/log_files.rs` and
 `libs/hbb_common/src/lib.rs` (86 and 3 files before it), decision 0046
-`src/controller_settings.rs`. The table below covers every file.
+`src/controller_settings.rs`; decision 0047 added none. The table below covers every file.
 
 | Area | What |
 |---|---|
