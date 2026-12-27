@@ -27,8 +27,12 @@ OURS=(
   "$HOME/Library/Caches/$ID"
   "$HOME/Library/HTTPStorages/$ID"
   "$HOME/Library/HTTPStorages/$ID.binarycookies"
-  "/tmp/RemoteDisplayMC-$(id -u)"
+  "/tmp/RemoteDisplayMC-$(id -u)"   # its IPC folder before 1.0.16-paq.2
+  "$(getconf DARWIN_USER_TEMP_DIR)RemoteDisplayMC"   # and since (decision 0044)
 )
+# The engine keeps a secret in the login keychain (decision 0044): it goes with the test.
+KEYCHAIN_SERVICE="Remote Display MC"; KEYCHAIN_ACCOUNT=saved-passwords
+keychain_item() { security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1; }
 
 snapshot() {
   echo "## system"; sw_vers; uname -m
@@ -37,7 +41,8 @@ snapshot() {
       ~/Library/Caches ~/Library/HTTPStorages /Applications; do
     echo "## $d"; ls -A "$d" 2>&1
   done
-  echo "## /tmp RemoteDisplay"; ls -d /tmp/RemoteDisplay* 2>/dev/null
+  echo "## /tmp RemoteDisplay"; ls -d /tmp/RemoteDisplay* "$(getconf DARWIN_USER_TEMP_DIR)"RemoteDisplay* 2>/dev/null
+  echo "## keychain"; keychain_item && echo "$KEYCHAIN_SERVICE: $KEYCHAIN_ACCOUNT"
   echo "## audio defaults"
   system_profiler SPAudioDataType 2>/dev/null \
     | grep -E "^        [^ ].*:$|Default (Input|Output|System Output) Device: Yes" | grep -B1 Default
@@ -50,6 +55,7 @@ before)
   for p in "${OURS[@]}"; do
     [ -e "$p" ] && { echo "Already here: $p"; found=1; }
   done
+  keychain_item && { echo "Already here: the keychain item $KEYCHAIN_SERVICE"; found=1; }
   if [ "$found" = 1 ] && [ -f "$MARK" ]; then
     echo "Stopped: this folder's test is still installed. \"bash controller.sh after\" removes it."
     exit 1
@@ -82,6 +88,11 @@ after)
     [ -e "$p" ] && rm -rf "$p" && echo "removed $p"
     [ -e "$p" ] && { echo "STILL HERE: $p"; left=1; }
   done
+  if keychain_item; then
+    security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1 \
+      && echo "removed the keychain item $KEYCHAIN_SERVICE"
+    keychain_item && { echo "STILL HERE: the keychain item $KEYCHAIN_SERVICE"; left=1; }
+  fi
   snapshot > "$DIR/after.txt"
   echo "== What differs from before (nothing below this line means all clean):"
   diff "$DIR/before.txt" "$DIR/after.txt"

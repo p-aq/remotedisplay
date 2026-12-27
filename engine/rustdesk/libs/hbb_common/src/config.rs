@@ -19,6 +19,8 @@ use sodiumoxide::base64;
 use sodiumoxide::crypto::sign;
 
 mod permanent_password;
+// remotedisplay: secrets outside the configuration files (decision 0044).
+pub mod secret_store;
 
 pub use permanent_password::{
     compute_permanent_password_h1, decode_permanent_password_h1_from_storage,
@@ -140,8 +142,48 @@ fn ipc_parent_dir_for_uid(uid: u32, postfix: &str) -> String {
     if is_service_ipc_postfix(postfix) {
         format!("/tmp/{app_name}-service")
     } else {
+        // remotedisplay: this user's own sockets go in their per-user temporary folder, which
+        // only they can enter, instead of a name in /tmp that another account could take first
+        // (decision 0044). Another user's (a root caller's) keep upstream's path: that folder
+        // can only be looked up by the user it belongs to.
+        #[cfg(target_os = "macos")]
+        if uid == unsafe { libc::geteuid() as u32 } {
+            if let Some(dir) = darwin_user_temp_dir() {
+                return format!("{dir}{app_name}");
+            }
+        }
         format!("/tmp/{app_name}-{uid}")
     }
+}
+
+/// remotedisplay: `confstr(_CS_DARWIN_USER_TEMP_DIR)`, this user's private temporary folder
+/// (`/var/folders/…/T/`, mode 0700), with its trailing slash; None if macOS doesn't give one.
+#[cfg(target_os = "macos")]
+pub fn darwin_user_temp_dir() -> Option<String> {
+    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let mut buf = vec![0u8; 1024];
+        let n = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+            )
+        };
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        buf.truncate(n - 1);
+        let mut dir = String::from_utf8(buf).ok()?;
+        if !dir.starts_with('/') {
+            return None;
+        }
+        if !dir.ends_with('/') {
+            dir.push('/');
+        }
+        Some(dir)
+    })
+    .clone()
 }
 
 macro_rules! serde_field_string {
@@ -275,6 +317,10 @@ pub struct PeerConfig {
     pub password: Vec<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trusted_device_v2: String,
+    // remotedisplay: the host key pinned for this address at the first direct session
+    // (base64 of its ed25519 public key; decision 0041). Empty until then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host_key: String,
     #[serde(default, deserialize_with = "deserialize_size")]
     pub size: Size,
     #[serde(default, deserialize_with = "deserialize_size")]
@@ -338,8 +384,8 @@ pub struct PeerConfig {
     #[serde(flatten)]
     pub follow_remote_window: FollowRemoteWindow,
     #[serde(
-        default,
-        deserialize_with = "deserialize_string",
+        default = "PeerConfig::default_keyboard_mode",
+        deserialize_with = "PeerConfig::deserialize_keyboard_mode",
         skip_serializing_if = "String::is_empty"
     )]
     pub keyboard_mode: String,
@@ -403,6 +449,7 @@ impl Default for PeerConfig {
         Self {
             password: Default::default(),
             trusted_device_v2: Default::default(),
+            host_key: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -424,7 +471,7 @@ impl Default for PeerConfig {
             show_quality_monitor: Default::default(),
             follow_remote_cursor: Default::default(),
             follow_remote_window: Default::default(),
-            keyboard_mode: Default::default(),
+            keyboard_mode: Self::default_keyboard_mode(),
             view_only: Default::default(),
             show_my_cursor: Default::default(),
             reverse_mouse_wheel: Self::default_reverse_mouse_wheel(),
@@ -646,6 +693,28 @@ impl Config2 {
         lock.store();
         true
     }
+
+    /// Replaces the configuration while keeping each preserved key's stored value or absence.
+    pub fn set_preserving_keys(mut incoming: Self, preserved_keys: &[&str]) -> bool {
+        let mut current = CONFIG2.write().unwrap();
+        current.preserve_keys(&mut incoming.options, preserved_keys);
+        if *current == incoming {
+            return false;
+        }
+        *current = incoming;
+        current.store();
+        true
+    }
+
+    fn preserve_keys(&self, options: &mut HashMap<String, String>, preserved_keys: &[&str]) {
+        for &key in preserved_keys {
+            if let Some(value) = self.options.get(key) {
+                options.insert(key.to_owned(), value.clone());
+            } else {
+                options.remove(key);
+            }
+        }
+    }
 }
 
 fn keep_encrypted_storage_if_plaintext_unchanged(plain: &str, stored: &str) -> String {
@@ -754,6 +823,11 @@ impl Config {
     fn load() -> Config {
         let mut config = Config::load_::<Config>("");
         let mut store = false;
+        // remotedisplay: the host's password comes from the login Keychain (decision 0044).
+        store |= secret_store::load_host_password(
+            &mut config.password,
+            &Self::file_("").display().to_string(),
+        );
         if let Err(err) = Self::validate_or_decrypt_permanent_password_storage(&mut config) {
             log::error!("Failed to validate or decrypt permanent password storage: {err}");
         }
@@ -874,6 +948,14 @@ impl Config {
                 encrypt_str_or_original(&config.id, PASSWORD_ENC_VERSION, ENCRYPT_MAX_LEN);
         }
         config.id = "".to_owned();
+        // remotedisplay: the host keeps its password in the login Keychain, and a process that
+        // shares this file without owning that password (the controller, on a Mac that is
+        // both) writes back only what the file holds (decision 0044).
+        if secret_store::owns_host_password() {
+            secret_store::store_host_password(&mut config.password);
+        } else if secret_store::keeps_saved_passwords() {
+            config.password = Config::load_::<Config>("").password;
+        }
         Config::store_(&config, "");
     }
 
@@ -1396,6 +1478,20 @@ impl Config {
         config.store();
     }
 
+    /// Replaces the options while keeping each preserved key's stored value or absence.
+    pub fn set_options_preserving_keys(
+        mut options: HashMap<String, String>,
+        preserved_keys: &[&str],
+    ) {
+        Self::purify_options(&mut options);
+        let mut current = CONFIG2.write().unwrap();
+        current.preserve_keys(&mut options, preserved_keys);
+        if current.options != options {
+            current.options = options;
+            current.store();
+        }
+    }
+
     pub fn get_option(k: &str) -> String {
         get_or(
             &OVERWRITE_SETTINGS,
@@ -1805,6 +1901,15 @@ impl PeerConfig {
                     decrypt_vec_or_original(&config.password, PASSWORD_ENC_VERSION);
                 config.password = password;
                 store = store || store2;
+                // remotedisplay: remembered passwords live in the login Keychain; one still
+                // in the file moves there (decision 0044).
+                if secret_store::keeps_saved_passwords() {
+                    if config.password.is_empty() {
+                        config.password = secret_store::saved_password(id);
+                    } else {
+                        store = true;
+                    }
+                }
                 for opt in ["rdp_password", "os-username", "os-password"] {
                     if let Some(v) = config.options.get_mut(opt) {
                         let (encrypted, _, store2) =
@@ -1839,6 +1944,12 @@ impl PeerConfig {
 
     fn store_(&self, id: &str) {
         let mut config = self.clone();
+        // remotedisplay: into the login Keychain, not the file, unless it refuses (0044).
+        if secret_store::keeps_saved_passwords()
+            && secret_store::save_password(id, &config.password)
+        {
+            config.password.clear();
+        }
         config.password =
             encrypt_vec_or_original(&config.password, PASSWORD_ENC_VERSION, ENCRYPT_MAX_LEN);
         for opt in ["rdp_password", "os-username", "os-password"] {
@@ -1888,6 +1999,9 @@ impl PeerConfig {
     pub fn remove(id: &str) {
         let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
         fs::remove_file(Self::path(id)).ok();
+        if secret_store::keeps_saved_passwords() {
+            secret_store::save_password(id, &[]);
+        }
     }
 
     fn path(id: &str) -> PathBuf {
@@ -2046,8 +2160,14 @@ impl PeerConfig {
             .iter()
             .map(|(id, t, p)| {
                 let c = PeerConfig::load(&id);
-                if c.info.platform.is_empty() {
+                // remotedisplay: a host key pinned before a first login has no platform yet
+                // and must not be dropped (decision 0041).
+                if c.info.platform.is_empty() && c.host_key.is_empty() {
                     fs::remove_file(p).ok();
+                    // remotedisplay: its saved password goes with it (decision 0044).
+                    if secret_store::keeps_saved_passwords() && !c.password.is_empty() {
+                        secret_store::save_password(id, &[]);
+                    }
                 }
                 (id.clone(), t.clone(), c)
             })
@@ -2064,6 +2184,17 @@ impl PeerConfig {
         default_view_style,
         deserialize_view_style,
         UserDefaultConfig::read(keys::OPTION_VIEW_STYLE)
+    );
+    serde_field_string!(
+        default_keyboard_mode,
+        deserialize_keyboard_mode,
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            // Mobile clients cannot encode physical keyboard events in Legacy mode.
+            // The `keyboard-mode` display setting is unsupported on mobile controllers.
+            String::new()
+        } else {
+            UserDefaultConfig::read(keys::OPTION_KEYBOARD_MODE)
+        }
     );
     serde_field_string!(
         default_scroll_style,
@@ -2504,6 +2635,9 @@ impl UserDefaultConfig {
             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
+            keys::OPTION_KEYBOARD_MODE => {
+                self.get_string(key, "map", vec!["legacy", "translate"])
+            }
             keys::OPTION_SCROLL_STYLE => {
                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])
             }
@@ -2984,6 +3118,7 @@ pub mod keys {
     pub const OPTION_USE_ALL_MY_DISPLAYS_FOR_THE_REMOTE_SESSION: &str =
         "use_all_my_displays_for_the_remote_session";
     pub const OPTION_VIEW_STYLE: &str = "view_style";
+    pub const OPTION_KEYBOARD_MODE: &str = "keyboard_mode";
     pub const OPTION_SCROLL_STYLE: &str = "scroll_style";
     pub const OPTION_EDGE_SCROLL_EDGE_THICKNESS: &str = "edge-scroll-edge-thickness";
     pub const OPTION_IMAGE_QUALITY: &str = "image_quality";
@@ -3529,7 +3664,23 @@ mod tests {
     }
 
     #[test]
+    fn preserves_multiple_option_keys() {
+        let mut stored = Config2::default();
+        stored.options.insert("present".into(), "local".into());
+        let mut incoming = HashMap::from([
+            ("present".into(), "replacement".into()),
+            ("absent".into(), "new".into()),
+            ("editable".into(), "changed".into()),
+        ]);
+        stored.preserve_keys(&mut incoming, &["present", "absent"]);
+        assert_eq!(incoming["present"], "local");
+        assert!(!incoming.contains_key("absent"));
+        assert_eq!(incoming["editable"], "changed");
+    }
+
+    #[test]
     fn test_overwrite_settings() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         DEFAULT_SETTINGS
             .write()
             .unwrap()
@@ -3718,6 +3869,7 @@ mod tests {
 
     #[test]
     fn test_peer_config_deserialize() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         let default_peer_config = toml::from_str::<PeerConfig>("").unwrap();
         // test custom_resolution
         {
@@ -3762,6 +3914,7 @@ mod tests {
 
     #[test]
     fn test_store_load() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         let peerconfig_id = "123456789";
         let cfg: PeerConfig = Default::default();
         cfg.store(&peerconfig_id);
@@ -3802,6 +3955,42 @@ mod tests {
         let non_service_root = Config::ipc_path_for_uid(ROOT_UID, "");
         let non_service_user = Config::ipc_path_for_uid(USER_UID, "");
         assert_ne!(non_service_root, non_service_user);
+    }
+
+    #[test]
+    fn peer_keyboard_mode_with_display_override() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let key = keys::OPTION_KEYBOARD_MODE;
+        OVERWRITE_DISPLAY_SETTINGS
+            .write()
+            .unwrap()
+            .insert(key.into(), "legacy".into());
+        let expected_default = if cfg!(any(target_os = "android", target_os = "ios")) {
+            ""
+        } else {
+            "legacy"
+        };
+        assert_eq!(PeerConfig::default().keyboard_mode, expected_default);
+        for (toml, expected) in [
+            ("", expected_default),
+            (r#"keyboard_mode = """#, expected_default),
+            (r#"keyboard_mode = "map""#, "map"),
+        ] {
+            assert_eq!(
+                toml::from_str::<PeerConfig>(toml).unwrap().keyboard_mode,
+                expected
+            );
+        }
+        OVERWRITE_DISPLAY_SETTINGS.write().unwrap().remove(key);
+    }
+
+    #[test]
+    fn keyboard_mode_defaults_to_map() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        assert_eq!(
+            UserDefaultConfig::default().get(keys::OPTION_KEYBOARD_MODE),
+            "map"
+        );
     }
 
     // remotedisplay: the discovered-peers file is written by confy with toml 0.5, which

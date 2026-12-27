@@ -16,6 +16,7 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("SystemExtensions"),
+                .linkedFramework("UserNotifications"),
             ]
         )
     ]

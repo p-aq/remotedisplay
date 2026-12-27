@@ -27,18 +27,22 @@ class MachineRoute {
   /// The engine has a password saved for this address (one tap connects).
   bool saved = false;
 
-  /// What this address was tied to the machine by: the host's engine id (its
-  /// own, or the one another address answering with the same salt carries), a
-  /// salt-only identity (`fp:…`) when no engine id is known, or empty when the
-  /// address joined the card by name alone. Two routes with the same non-empty
-  /// identity were seen to be one computer.
+  /// What this address was tied to the machine by: the host key pinned for it
+  /// (`key:…`, or the one pinned for another address that claims the same
+  /// engine id or salt), the host's engine id, a salt-only identity (`fp:…`)
+  /// when no engine id is known, or empty when the address joined the card by
+  /// name alone. Only the host key is proof (decision 0041): engine ids, salts
+  /// and names are what a host says about itself, so they are hints that put
+  /// an address on a card, never two keys on one.
   String identity = '';
 
-  /// The engine id came from this very address (its discovery reply or a
-  /// login through it), not from a fingerprint or a name. The salt a host
-  /// sends is public, so a saved password is only ever borrowed by a route
-  /// that proved itself this way (see [Machine.donorFor]).
-  bool ownId = false;
+  /// Fingerprint of the host key pinned for this address, "" until a first
+  /// session through it checked one.
+  String hostKey = '';
+
+  /// This address has a host key pinned. A saved password is only lent
+  /// between addresses with the same key (see [Machine.donorFor]).
+  bool get ownId => hostKey.isNotEmpty;
 
   MachineRoute(this.ip, {required this.tailscale, this.manual = false});
 
@@ -75,19 +79,24 @@ class Machine {
     return null;
   }
 
-  /// Another route whose saved password [r] may borrow: one with the same
-  /// engine id, which [r] must carry on its own (a route tied in by a
-  /// fingerprint or a name alone asks for the password once; after that
-  /// login the engine has saved its identity and it borrows like any other).
+  /// Another route whose saved password [r] may borrow: a saved one with a
+  /// host key pinned, when [r] has the same key pinned or none yet. With none,
+  /// the engine lends the password only once the session through [r] has
+  /// proved the host holds that same key (host_key.rs, decision 0041); for
+  /// any other key it asks for the password.
   MachineRoute? donorFor(MachineRoute r) {
-    if (r.identity.isEmpty || !r.ownId) return null;
     for (final x in routes) {
-      if (x != r && x.saved && x.identity == r.identity) return x;
+      if (x != r &&
+          x.saved &&
+          x.ownId &&
+          (!r.ownId || r.hostKey == x.hostKey)) {
+        return x;
+      }
     }
     return null;
   }
 
-  /// First reachable route (LAN before Tailscale, the list is sorted so).
+  /// First reachable route (Tailscale before LAN, the list is sorted so).
   MachineRoute? get live {
     for (final r in routes) {
       if (r.reachable == true) return r;
@@ -158,7 +167,7 @@ class GroupingInput {
   /// Addresses added by hand: ip → the key of the machine they were added to.
   final Map<String, String> manual;
 
-  /// Fingerprint per address: the salt its host sent first (first_frame.dart).
+  /// Salt per address, as the probes read it (first_frame.dart): a hint only.
   final Map<String, String> fingerprints;
 
   /// From `tailscale status`: Tailscale ip → hostname label / platform, this
@@ -259,7 +268,8 @@ List<Machine> groupMachines(GroupingInput g) {
   // with two different engine ids (a cloned configuration) links nothing.
   final recentById = {
     for (final r in g.recent)
-      if (r.hostname.isNotEmpty || r.machineId.isNotEmpty) r.id: r
+      if (r.hostname.isNotEmpty || r.machineId.isNotEmpty || r.hostKey.isNotEmpty)
+        r.id: r
   };
   String? labelOf(Peer p, Peer? recent) {
     final knownHost = p.platform.isNotEmpty && p.hostname.isNotEmpty
@@ -269,8 +279,35 @@ List<Machine> groupMachines(GroupingInput g) {
             : null);
     return knownHost == null ? null : hostLabel(knownHost);
   }
-  String idOf(Peer p, Peer? recent) =>
+  String claimedIdOf(Peer p, Peer? recent) =>
       p.machineId.isNotEmpty ? p.machineId : (recent?.machineId ?? '');
+  String hostKeyOf(Peer p, Peer? recent) =>
+      p.hostKey.isNotEmpty ? p.hostKey : (recent?.hostKey ?? '');
+
+  // The host key stands for the machine wherever one is pinned (decision
+  // 0041); an address without one takes the key of the pinned addresses that
+  // claim its engine id, while they agree on one key. The engine id a host
+  // claims is a hint: two keys never become one machine through it.
+  final keyOfClaimedId = <String, String>{};
+  for (final p in byIp.values) {
+    final recent = recentById[p.id];
+    final key = hostKeyOf(p, recent);
+    final claimed = claimedIdOf(p, recent);
+    if (key.isEmpty || claimed.isEmpty) continue;
+    final prev = keyOfClaimedId[claimed];
+    if (prev == null) {
+      keyOfClaimedId[claimed] = 'key:$key';
+    } else if (prev != 'key:$key') {
+      keyOfClaimedId[claimed] = '';
+    }
+  }
+  String idOf(Peer p, Peer? recent) {
+    final key = hostKeyOf(p, recent);
+    if (key.isNotEmpty) return 'key:$key';
+    final claimed = claimedIdOf(p, recent);
+    final byKey = keyOfClaimedId[claimed];
+    return byKey != null && byKey.isNotEmpty ? byKey : claimed;
+  }
 
   // The engine id behind each salt ('' when two ids claimed one salt).
   final idOfFp = <String, String>{};
@@ -341,11 +378,17 @@ List<Machine> groupMachines(GroupingInput g) {
     }
     final currentName = mid.isEmpty ? null : labelOfId[mid];
     final tsName = g.tsName[p.id];
-    final key = currentName ??
-        identifiedName ??
-        tsName ??
-        g.manual[p.id] ??
-        (mid.startsWith('fp:') ? mid : 'ip:${p.id}');
+    // Two host keys under one name are two computers: the one that announced
+    // the name first keeps it as its key, any other is keyed by its own key.
+    final key = mid.startsWith('key:') &&
+            currentName != null &&
+            idOfLabel[currentName] != mid
+        ? mid
+        : currentName ??
+            identifiedName ??
+            tsName ??
+            g.manual[p.id] ??
+            (mid.startsWith('fp:') ? mid : 'ip:${p.id}');
 
     final m = byKey.putIfAbsent(
         key,
@@ -354,7 +397,7 @@ List<Machine> groupMachines(GroupingInput g) {
     final route = MachineRoute(p.id,
         tailscale: isTailscaleAddress(p.id), manual: g.manual.containsKey(p.id));
     route.identity = mid;
-    route.ownId = idOf(p, recent).isNotEmpty;
+    route.hostKey = hostKeyOf(p, recent);
     route.reachable = g.reach.containsKey(p.id) ? g.reach[p.id] : null;
     route.probing = g.probing.contains(p.id);
     route.saved = g.saved.contains(p.id);
@@ -393,9 +436,11 @@ List<Machine> groupMachines(GroupingInput g) {
     if (alias != null && alias.isNotEmpty) m.name = alias;
     final pref = g.preferred[m.key];
     if (pref != null && m.route(pref) != null) m.preferredIp = pref;
-    // LAN before Tailscale; within a kind, reachable first.
+    // Tailscale before LAN: its tunnel authenticates both machines on top of
+    // the session's own encryption, and a LAN address is anyone's to answer
+    // on. Within a kind, reachable first.
     m.routes.sort((a, b) {
-      final k = (a.tailscale ? 1 : 0) - (b.tailscale ? 1 : 0);
+      final k = (a.tailscale ? 0 : 1) - (b.tailscale ? 0 : 1);
       if (k != 0) return k;
       return (a.reachable == true ? 0 : 1) - (b.reachable == true ? 0 : 1);
     });

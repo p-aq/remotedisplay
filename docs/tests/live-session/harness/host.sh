@@ -34,10 +34,15 @@ OURS=(
   "$HOME/Library/Caches/$ID"
   "$HOME/Library/HTTPStorages/$ID"
   "$HOME/Library/HTTPStorages/$ID.binarycookies"
-  "/tmp/RemoteDisplayMC-$(id -u)"
+  "/tmp/RemoteDisplayMC-$(id -u)"   # its IPC folder before 1.0.16-paq.2
+  "$(getconf DARWIN_USER_TEMP_DIR)RemoteDisplayMC"   # and since (decision 0044)
   "/tmp/RemoteDisplayMC-service"
   "$DRIVER"
 )
+# The engine keeps its secrets in the login keychain (decisions 0044, 0048): they go with the
+# test. The password, and the two-factor key when two-factor login was turned on.
+KEYCHAIN_SERVICE="Remote Display MC Server"; KEYCHAIN_ACCOUNTS="permanent-password two-factor"
+keychain_item() { security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$1" >/dev/null 2>&1; }
 
 # Remote Display Camera's states as macOS lists them, one per line: "activated enabled",
 # "activated waiting for user", "terminated waiting to uninstall on reboot"; nothing when
@@ -56,7 +61,9 @@ snapshot() {
       ~/Library/Caches ~/Library/HTTPStorages /Library/Audio/Plug-Ins/HAL /Applications; do
     echo "## $d"; ls -A "$d" 2>&1
   done
-  echo "## /tmp RemoteDisplay"; ls -d /tmp/RemoteDisplay* 2>/dev/null
+  echo "## /tmp RemoteDisplay"; ls -d /tmp/RemoteDisplay* "$(getconf DARWIN_USER_TEMP_DIR)"RemoteDisplay* 2>/dev/null
+  echo "## keychain"
+  for a in $KEYCHAIN_ACCOUNTS; do keychain_item "$a" && echo "$KEYCHAIN_SERVICE: $a"; done
   echo "## system extensions"; systemextensionsctl list 2>&1
   echo "## audio defaults"
   system_profiler SPAudioDataType 2>/dev/null \
@@ -69,6 +76,9 @@ before)
   found=0
   for p in "${OURS[@]}"; do
     [ -e "$p" ] && { echo "Already here: $p"; found=1; }
+  done
+  for a in $KEYCHAIN_ACCOUNTS; do
+    keychain_item "$a" && { echo "Already here: the keychain item $KEYCHAIN_SERVICE: $a"; found=1; }
   done
   for s in $(camera_states | tr ' ' '_'); do
     if [ "$s" = unknown ]; then
@@ -135,6 +145,12 @@ after)
   for p in "${OURS[@]}"; do
     [ -e "$p" ] && rm -rf "$p" && echo "removed $p"
     [ -e "$p" ] && { echo "STILL HERE: $p"; left=1; }
+  done
+  for a in $KEYCHAIN_ACCOUNTS; do
+    keychain_item "$a" || continue
+    security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "$a" >/dev/null 2>&1 \
+      && echo "removed the keychain item $KEYCHAIN_SERVICE: $a"
+    keychain_item "$a" && { echo "STILL HERE: the keychain item $KEYCHAIN_SERVICE: $a"; left=1; }
   done
   snapshot > "$DIR/after.txt"
   echo "== What differs from before (nothing below this line means all clean):"

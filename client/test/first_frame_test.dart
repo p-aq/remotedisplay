@@ -37,6 +37,21 @@ void main() {
     expect(firstFrameSalt([payload.length << 2, ...payload]), isNull);
   });
 
+  test('reads the host key out of an encrypted handshake frame', () {
+    // payload: signed_id(3){ id(1) = "x", direct_pk(2) = 32 bytes 0x00..0x1f }
+    final pk = List<int>.generate(32, (i) => i);
+    final inner = [0x0a, 0x01, 0x78, 0x12, 0x20, ...pk];
+    final payload = [0x1a, inner.length, ...inner];
+    expect(firstFrameSalt([payload.length << 2, ...payload]),
+        'pk:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f');
+  });
+
+  test('a handshake frame with a short key gives null', () {
+    final inner = [0x12, 0x02, 0x01, 0x02];
+    final payload = [0x1a, inner.length, ...inner];
+    expect(firstFrameSalt([payload.length << 2, ...payload]), isNull);
+  });
+
   test('a two-byte header is decoded', () {
     // payload: hash(9){ salt(1) = "s" } = 5 bytes; header says 5 with a 2-byte header.
     final payload = [0x4a, 0x03, 0x0a, 0x01, 0x73];

@@ -1,20 +1,26 @@
-/// The salt in the first frame a Remote Display host sends on its direct port.
+/// The machine hint in the first frame a Remote Display host sends on its
+/// direct port.
 ///
-/// On a direct connection the host speaks first: `Connection::on_open` in the
-/// engine sends `Hash{salt, challenge}` before reading anything from the
-/// client. The salt is generated once per host installation and does not
-/// change with the host's address or hostname, so two addresses that answer
-/// with the same salt belong to one computer. The home reads it during its
-/// reachability probe and uses it as a fingerprint to group routes when no
-/// engine id reached it for an address (no discovery reply arrives, or the
-/// address was saved by an older server under another name). It is a hint for
-/// grouping only; nothing is written to the engine's peer files from it.
+/// On a direct connection the host speaks first. Since 1.0.16-paq.2 it opens
+/// the encrypted handshake (decision 0041): `SignedId{id, direct_pk}`, where
+/// `direct_pk` is its long-term host key; older hosts sent `Hash{salt,
+/// challenge}` in the clear. Both the key and the salt are made once per host
+/// installation and do not change with the host's address or hostname, so two
+/// addresses that answer with the same one probably belong to one computer.
+/// The home reads it during its reachability probe and uses it to group routes
+/// when no engine id reached it for an address. It is a hint for grouping
+/// only, never proof: the probe checks nothing, and anyone can repeat a key or
+/// a salt. A saved password follows only the key pinned in a session that
+/// verified it (machines.dart). Nothing is written to the engine's peer files
+/// from it.
 ///
 /// Wire format (hbb_common `BytesCodec` + protobuf): a little-endian length
 /// header of 1 to 4 bytes whose low two bits are the header length minus one
 /// and whose remaining bits are the payload length, then a `Message` whose
-/// `hash` member is field 9 and whose `Hash.salt` is field 1. Any other frame,
-/// a truncated one or an odd salt gives `null`.
+/// `signed_id` member is field 3 (`SignedId.direct_pk`, field 2, 32 bytes) or
+/// whose `hash` member is field 9 (`Hash.salt`, field 1). The key comes back as
+/// `pk:` and its hex, the salt as it is. Any other frame, a truncated one or an
+/// odd value gives `null`.
 String? firstFrameSalt(List<int> bytes) {
   if (bytes.isEmpty) return null;
   final headLen = (bytes[0] & 0x3) + 1;
@@ -26,6 +32,15 @@ String? firstFrameSalt(List<int> bytes) {
   final payloadLen = n >> 2;
   if (payloadLen <= 0 || bytes.length < headLen + payloadLen) return null;
   final message = _fields(bytes, headLen, headLen + payloadLen);
+  final signedId = message?[3];
+  if (signedId != null) {
+    final pk = _fields(bytes, signedId.start, signedId.end)?[2];
+    if (pk == null || pk.end - pk.start != 32) return null;
+    return 'pk:${[
+      for (var i = pk.start; i < pk.end; i++)
+        bytes[i].toRadixString(16).padLeft(2, '0')
+    ].join()}';
+  }
   final hash = message?[9];
   if (hash == null) return null;
   final salt = _fields(bytes, hash.start, hash.end)?[1];

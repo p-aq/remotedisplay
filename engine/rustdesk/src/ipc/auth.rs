@@ -30,7 +30,7 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProces
 
 #[cfg(windows)]
 #[inline]
-pub(crate) fn should_allow_everyone_create_on_windows(postfix: &str) -> bool {
+pub(crate) fn is_windows_main_or_service_ipc(postfix: &str) -> bool {
     postfix.is_empty() || hbb_common::config::is_service_ipc_postfix(postfix)
 }
 
@@ -43,14 +43,6 @@ pub(crate) fn portable_service_listener_security_attributes() -> io::Result<Secu
             format!("failed to resolve current process SID: {}", err),
         )
     })?;
-    debug_assert!(
-        user_sid.starts_with("S-1-")
-            && user_sid
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'-'),
-        "current_process_user_sid_string returned a non-SDDL SID: {}",
-        user_sid
-    );
     // SDDL:
     // - `D:P`                => protected DACL (no inherited ACEs)
     // - `(A;;GA;;;SY)`       => allow GENERIC_ALL to LocalSystem
@@ -168,6 +160,18 @@ pub(crate) fn is_allowed_service_peer_uid(peer_uid: u32, active_uid: Option<u32>
     // Root is allowed at the UID gate because the service side may run as root.
     // Callers still enforce executable matching before accepting service-scoped peers.
     peer_uid == 0 || active_uid.is_some_and(|uid| uid == peer_uid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[inline]
+fn is_allowed_unix_main_peer_uid(peer_uid: Option<u32>, server_uid: u32) -> bool {
+    peer_uid == Some(0) || peer_uid == Some(server_uid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(super) fn verify_service_uid(peer_uid: Option<u32>) -> hbb_common::ResultType<()> {
+    hbb_common::anyhow::ensure!(peer_uid == Some(0), "Unix IPC service peer is not root");
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -520,6 +524,15 @@ pub(crate) fn ensure_peer_executable_matches_current_by_fd(
 const UNAUTHORIZED_IPC_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn log_rejected_sync_client(error: anyhow::Error) {
+    hbb_common::throttled_log!(
+        UNAUTHORIZED_IPC_LOG_INTERVAL,
+        warn,
+        "Rejected service sync client: {error}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[inline]
 fn log_rejected_service_connection(postfix: &str, peer_uid: Option<u32>, active_uid: Option<u32>) {
     hbb_common::throttled_log!(
@@ -570,6 +583,301 @@ pub(crate) fn log_rejected_windows_ipc_connection(
         peer_is_system,
         peer_is_elevated
     );
+}
+
+// remotedisplay: upstream checks a same-user peer's executable only when is_installed(), that is
+// when running from /Applications/<app name>.app, here /Applications/RemoteDisplayMC.app. Neither
+// app is installed under that name: the controller ships as "Remote Display MC.app", and the host
+// engine runs as rdmcd inside "Remote Display MC Server.app" (or as a test build). So
+// is_installed() is false on the host and every same-user process got in. The host build always
+// checks: the server app's command-line calls run the same rdmcd. The other uses of
+// is_installed() keep upstream's meaning (decision 0043), but upstream's waits that keep a
+// sender alive until the host has checked it (set_data, hwcodec_process) follow this check.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn main_ipc_checks_peer_executable() -> bool {
+    cfg!(all(target_os = "macos", not(feature = "flutter"))) || crate::platform::is_installed()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
+    let peer_uid = stream.peer_uid();
+    let server_uid = unsafe { libc::geteuid() };
+    if is_allowed_unix_main_peer_uid(peer_uid, server_uid)
+        && (peer_uid == Some(0)
+            || !main_ipc_checks_peer_executable()
+            || ensure_peer_executable_matches_current_by_pid_opt(stream.peer_pid(), "").is_ok())
+    {
+        return true;
+    }
+    hbb_common::throttled_log!(
+        UNAUTHORIZED_IPC_LOG_INTERVAL,
+        warn,
+        "Rejected Unix main IPC connection: peer_uid={peer_uid:?}, server_uid={server_uid}, peer_pid={:?}",
+        stream.peer_pid()
+    );
+    false
+}
+
+// remotedisplay: on macOS every peer of the IPC folder's sockets, root included, must run this
+// process's own code, checked through its audit token: the same team and signing identifier as
+// this binary's signature, or for an ad hoc build the same cdhash (decision 0044).
+//
+// LOCAL_PEERTOKEN names the process that last used the peer's socket, as it is at the call: a
+// program can connect (or listen), exec a suspended copy of this binary, which then passes, and
+// go on using the socket from another process. So both sides take part in a handshake after
+// the check: the listener sends a nonce, the client echoes it, and each side reads the token
+// again after the other's write, which only a running process holding the socket can make. It
+// must be the very token checked (same pid and pid version). The nonce starts with a NUL, which
+// no program's text output (this binary's own commands included) can echo.
+#[cfg(target_os = "macos")]
+const HANDSHAKE_LEN: usize = 16;
+#[cfg(target_os = "macos")]
+const HANDSHAKE_ACK: u8 = 0x5a;
+#[cfg(target_os = "macos")]
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// remotedisplay: the check and the listener's half of the handshake, on every socket the
+/// engine listens on in this user's IPC folder ("", "_cm", "_whiteboard", "_url"). Run it in
+/// the connection's own task, not in the accept loop: it waits for the peer.
+#[cfg(target_os = "macos")]
+pub(crate) async fn admit_macos_ipc_peer<T>(stream: &mut ConnectionTmpl<T>, postfix: &str) -> bool
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    let peer_uid = stream.peer_uid();
+    let server_uid = unsafe { libc::geteuid() };
+    // Before the handshake: afterwards the last user of the peer's socket may have gone.
+    let peer_pid = stream.peer_pid();
+    let result = if is_allowed_unix_main_peer_uid(peer_uid, server_uid) {
+        admit_handshake(stream, postfix).await
+    } else {
+        Err(anyhow::anyhow!("peer is another user").into())
+    };
+    match result {
+        Ok(()) => true,
+        Err(err) => {
+            hbb_common::throttled_log!(
+                UNAUTHORIZED_IPC_LOG_INTERVAL,
+                warn,
+                "Rejected IPC connection on '{postfix}': {err}, peer_uid={peer_uid:?}, server_uid={server_uid}, peer_pid={peer_pid:?}"
+            );
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn admit_handshake<T>(stream: &mut ConnectionTmpl<T>, postfix: &str) -> ResultType<()>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    use hbb_common::{
+        rand::RngCore,
+        tokio::io::{AsyncReadExt, AsyncWriteExt},
+    };
+    let fd = stream.inner.get_ref().as_raw_fd();
+    let checked = check_fd_peer_code_async(fd, postfix).await?;
+    let mut nonce = [0u8; HANDSHAKE_LEN];
+    hbb_common::rand::thread_rng().fill_bytes(&mut nonce[1..]);
+    let raw = stream.inner.get_mut();
+    let mut echo = [0u8; HANDSHAKE_LEN];
+    hbb_common::tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        raw.write_all(&nonce).await?;
+        raw.read_exact(&mut echo).await.map(|_| ())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("no answer to the handshake"))?
+    .map_err(|err| anyhow::anyhow!("handshake: {err}"))?;
+    if echo != nonce {
+        bail!("a wrong answer to the handshake");
+    }
+    same_peer(fd, postfix, checked)?;
+    hbb_common::tokio::time::timeout(HANDSHAKE_TIMEOUT, raw.write_all(&[HANDSHAKE_ACK]))
+        .await
+        .map_err(|_| anyhow::anyhow!("handshake: the peer stopped reading"))?
+        .map_err(|err| anyhow::anyhow!("handshake: {err}"))?;
+    Ok(())
+}
+
+/// remotedisplay: the same check from the connecting side, of whoever listens on the socket:
+/// an IPC folder that only this user can enter, and a listener that is this user (or root)
+/// running this process's own code. Nothing is sent to anyone else, a password included.
+/// Then the client's half of the handshake (above).
+#[cfg(target_os = "macos")]
+pub(crate) async fn verify_macos_ipc_listener<T>(
+    stream: &mut ConnectionTmpl<T>,
+    path: &str,
+    postfix: &str,
+) -> ResultType<()>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    ensure_private_ipc_folder(path)?;
+    let peer_uid = stream.peer_uid();
+    let own_uid = unsafe { libc::geteuid() };
+    if !is_allowed_unix_main_peer_uid(peer_uid, own_uid) {
+        bail!("the listener on ipc channel '{postfix}' is another user ({peer_uid:?})");
+    }
+    listener_handshake(stream, postfix).await
+}
+
+#[cfg(target_os = "macos")]
+async fn listener_handshake<T>(stream: &mut ConnectionTmpl<T>, postfix: &str) -> ResultType<()>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    use hbb_common::tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fd = stream.inner.get_ref().as_raw_fd();
+    let checked = check_fd_peer_code_async(fd, postfix).await?;
+    let raw = stream.inner.get_mut();
+    let mut nonce = [0u8; HANDSHAKE_LEN];
+    hbb_common::tokio::time::timeout(HANDSHAKE_TIMEOUT, raw.read_exact(&mut nonce))
+        .await
+        .map_err(|_| anyhow::anyhow!("the listener on '{postfix}' didn't start the handshake"))?
+        .map_err(|err| {
+            anyhow::anyhow!("the listener on '{postfix}' closed the connection, so it refused this program ({err})")
+        })?;
+    if nonce[0] != 0 {
+        bail!("the listener on '{postfix}' doesn't speak this engine's handshake");
+    }
+    same_peer(fd, postfix, checked)?;
+    let mut ack = [0u8; 1];
+    hbb_common::tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        raw.write_all(&nonce).await?;
+        raw.read_exact(&mut ack).await.map(|_| ())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the listener on '{postfix}' didn't finish the handshake"))?
+    .map_err(|err| anyhow::anyhow!("the listener on '{postfix}' refused this program ({err})"))?;
+    if ack[0] != HANDSHAKE_ACK {
+        bail!("the listener on '{postfix}' doesn't speak this engine's handshake");
+    }
+    Ok(())
+}
+
+/// remotedisplay: the folder holding `path` is this user's, not a link, and nobody else can
+/// write to it.
+#[cfg(target_os = "macos")]
+pub(crate) fn ensure_private_ipc_folder(path: &str) -> ResultType<()> {
+    let Some(parent) = Path::new(path).parent() else {
+        bail!("no folder in ipc path {path}");
+    };
+    let meta = fs::symlink_metadata(parent)
+        .map_err(|err| anyhow::anyhow!("ipc folder {}: {err}", parent.display()))?;
+    let own_uid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != own_uid || meta.mode() & 0o022 != 0 {
+        bail!(
+            "unsafe ipc folder {}: owner {}, mode {:o}",
+            parent.display(),
+            meta.uid(),
+            meta.mode() & 0o7777
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn peer_audit_token_from_fd(fd: RawFd) -> Option<[u8; 32]> {
+    let mut token = [0u8; 32];
+    let mut len = token.len() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            token.as_mut_ptr() as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (rc == 0 && len as usize == token.len()).then_some(token)
+}
+
+/// remotedisplay: who the peer on a socket of this user's folder was when its code passed.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum CheckedPeer {
+    /// The audit token the check accepted.
+    Token([u8; 32]),
+    /// An unsigned build's peer, whose executable is compared by pid.
+    Unsigned,
+}
+
+/// remotedisplay: this binary's code requirement, and what to call it in a log line (not the
+/// requirement itself: a team build's names the team). None for a binary with no signature at
+/// all (an unsigned Intel build).
+#[cfg(target_os = "macos")]
+fn own_requirement() -> ResultType<Option<(&'static str, &'static str)>> {
+    use crate::platform::macos_identity::{own_code, OwnCode};
+    match own_code() {
+        Ok(OwnCode::Team(requirement)) => {
+            Ok(Some((requirement, "this team's signature and identifier")))
+        }
+        Ok(OwnCode::AdHoc(requirement)) => Ok(Some((requirement, "this build's cdhash"))),
+        Ok(OwnCode::Unsigned) => {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(3600),
+                warn,
+                "This engine has no code signature: IPC peers are checked by executable path only"
+            );
+            Ok(None)
+        }
+        Err(err) => bail!("this engine's own signature can't be read: {err}"),
+    }
+}
+
+/// remotedisplay: the peer on `fd` runs this process's own code (decision 0044).
+#[cfg(target_os = "macos")]
+fn check_fd_peer_code(fd: RawFd, postfix: &str) -> ResultType<CheckedPeer> {
+    match own_requirement()? {
+        Some((requirement, kind)) => {
+            let token = peer_audit_token_from_fd(fd)
+                .ok_or_else(|| anyhow::anyhow!("no audit token for the peer"))?;
+            crate::platform::macos_identity::peer_runs_own_code(&token, requirement)
+                .map_err(|err| anyhow::anyhow!("not {kind}: {err}"))?;
+            Ok(CheckedPeer::Token(token))
+        }
+        None => {
+            ensure_peer_executable_matches_current_by_pid_opt(peer_pid_from_fd(fd), postfix)?;
+            Ok(CheckedPeer::Unsigned)
+        }
+    }
+}
+
+/// The same, with the signature check (it reads the peer's code from disk) off the IPC
+/// runtime's thread.
+#[cfg(target_os = "macos")]
+async fn check_fd_peer_code_async(fd: RawFd, postfix: &str) -> ResultType<CheckedPeer> {
+    match own_requirement()? {
+        Some((requirement, kind)) => {
+            let token = peer_audit_token_from_fd(fd)
+                .ok_or_else(|| anyhow::anyhow!("no audit token for the peer"))?;
+            hbb_common::tokio::task::spawn_blocking(move || {
+                crate::platform::macos_identity::peer_runs_own_code(&token, requirement)
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("peer check: {err}"))?
+            .map_err(|err| anyhow::anyhow!("not {kind}: {err}"))?;
+            Ok(CheckedPeer::Token(token))
+        }
+        None => check_fd_peer_code(fd, postfix),
+    }
+}
+
+/// remotedisplay: after the peer wrote, the last user of its socket is still the process that
+/// passed (an unsigned build's: still runs this executable).
+#[cfg(target_os = "macos")]
+fn same_peer(fd: RawFd, postfix: &str, checked: CheckedPeer) -> ResultType<()> {
+    match checked {
+        CheckedPeer::Token(token) => {
+            if peer_audit_token_from_fd(fd) != Some(token) {
+                bail!("another process answered for the peer that passed the check");
+            }
+            Ok(())
+        }
+        CheckedPeer::Unsigned => {
+            ensure_peer_executable_matches_current_by_pid_opt(peer_pid_from_fd(fd), postfix)
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -727,6 +1035,7 @@ where
     pub(super) fn peer_pid(&self) -> Option<u32> {
         peer_pid_from_fd(self.inner.get_ref().as_raw_fd())
     }
+
 }
 
 #[cfg(windows)]
@@ -871,6 +1180,171 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_client_requires_a_root_server() {
+        assert!(super::verify_service_uid(Some(0)).is_ok());
+        assert!(super::verify_service_uid(Some(1000)).is_err());
+        assert!(super::verify_service_uid(None).is_err());
+    }
+
+    #[test]
+    fn test_unix_main_peer_uid_policy() {
+        use super::is_allowed_unix_main_peer_uid;
+
+        assert!(is_allowed_unix_main_peer_uid(Some(0), 0));
+        assert!(!is_allowed_unix_main_peer_uid(Some(501), 0));
+        assert!(!is_allowed_unix_main_peer_uid(None, 0));
+        assert!(is_allowed_unix_main_peer_uid(Some(0), 501));
+        assert!(is_allowed_unix_main_peer_uid(Some(501), 501));
+        assert!(!is_allowed_unix_main_peer_uid(Some(502), 501));
+        assert!(!is_allowed_unix_main_peer_uid(None, 501));
+    }
+
+    // remotedisplay: the host build checks a same-user peer's executable on the main socket even
+    // where is_installed() is false (this test binary, rdmcd in the server app's bundle): its own
+    // executable passes, another program does not (decision 0043).
+    #[test]
+    #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+    fn rdmc_host_main_ipc_checks_the_peer_executable() {
+        assert!(!crate::platform::is_installed());
+        assert!(super::main_ipc_checks_peer_executable());
+        assert!(
+            super::ensure_peer_executable_matches_current_by_pid_opt(Some(std::process::id()), "")
+                .is_ok()
+        );
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let refused =
+            super::ensure_peer_executable_matches_current_by_pid_opt(Some(other.id()), "").is_err();
+        other.kill().ok();
+        other.wait().ok();
+        assert!(refused);
+        assert!(super::ensure_peer_executable_matches_current_by_pid_opt(None, "").is_err());
+    }
+
+    // remotedisplay: a peer must run this binary's own code (here the test binary, signed by
+    // the linker, so its cdhash); another program, signed by Apple, is refused (decision 0044).
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn rdmc_ipc_peers_must_run_this_binarys_code() {
+        use crate::platform::macos_identity::{own_code, OwnCode};
+        use std::os::unix::{
+            io::AsRawFd,
+            net::{UnixListener, UnixStream},
+        };
+        assert!(
+            matches!(own_code(), Ok(OwnCode::AdHoc(r)) if r.starts_with("cdhash H\"")),
+            "{:?}",
+            own_code()
+        );
+        let (mine, _other_end) = UnixStream::pair().unwrap();
+        super::check_fd_peer_code(mine.as_raw_fd(), "").unwrap();
+
+        let dir = std::env::temp_dir().join(format!("rdmc-auth-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut nc = std::process::Command::new("/usr/bin/nc")
+            .arg("-U")
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let refused = super::check_fd_peer_code(theirs.as_raw_fd(), "");
+        // From nc's side, the listener (this test) runs the test's own code: the client check.
+        nc.kill().ok();
+        nc.wait().ok();
+        drop(listener);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(refused.is_err());
+        assert!(super::peer_audit_token_from_fd(-1).is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "macos")]
+    async fn rdmc_the_handshake_wants_the_checked_process_to_answer() {
+        use crate::ipc::{ConnectionTmpl, Data};
+        use hbb_common::tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::UnixStream};
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::io::AsRawFd;
+
+        // This test's own process at both ends: both halves pass, and frames flow afterwards.
+        let (a, b) = UnixStream::pair().unwrap();
+        let (mut server, mut client) = (ConnectionTmpl::new(a), ConnectionTmpl::new(b));
+        let (admitted, verified) = hbb_common::tokio::join!(
+            super::admit_handshake(&mut server, "test"),
+            super::listener_handshake(&mut client, "test")
+        );
+        admitted.unwrap();
+        verified.unwrap();
+        server.send(&Data::Test).await.unwrap();
+        assert!(matches!(client.next_timeout(1000).await, Ok(Some(Data::Test))));
+
+        // The echo comes from another process holding the client's socket, as when a program
+        // connected, then exec'd a suspended copy of this binary (review finding H1).
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let mut server = ConnectionTmpl::new(a);
+        let other = async {
+            let mut nonce = [0u8; super::HANDSHAKE_LEN];
+            b.read_exact(&mut nonce).await.unwrap();
+            let out = unsafe { OwnedFd::from_raw_fd(hbb_common::libc::dup(b.as_raw_fd())) };
+            let mut sh = std::process::Command::new("/bin/sh")
+                .args(["-c", "head -c 16; sleep 5"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::from(out))
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut sh.stdin.take().unwrap(), &nonce).unwrap();
+            sh
+        };
+        let (refused, mut sh) =
+            hbb_common::tokio::join!(super::admit_handshake(&mut server, "test"), other);
+        sh.kill().ok();
+        sh.wait().ok();
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("another process answered"), "{err}");
+
+        // A wrong echo.
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let mut server = ConnectionTmpl::new(a);
+        let wrong = async {
+            let mut nonce = [0u8; super::HANDSHAKE_LEN];
+            b.read_exact(&mut nonce).await.unwrap();
+            nonce[5] ^= 1;
+            b.write_all(&nonce).await.unwrap();
+            b
+        };
+        let (refused, _b) =
+            hbb_common::tokio::join!(super::admit_handshake(&mut server, "test"), wrong);
+        assert!(refused.is_err());
+
+        // A listener that doesn't start the handshake with a NUL.
+        let (mut a, b) = UnixStream::pair().unwrap();
+        let mut client = ConnectionTmpl::new(b);
+        a.write_all(b"Done!\nDone!\nDone!\n").await.unwrap();
+        assert!(super::listener_handshake(&mut client, "test").await.is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn rdmc_the_ipc_folder_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rdmc-folder-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ipc").to_string_lossy().into_owned();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::ensure_private_ipc_folder(&path).is_ok());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(super::ensure_private_ipc_folder(&path).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+        // /tmp is everyone's.
+        assert!(super::ensure_private_ipc_folder("/tmp/ipc").is_err());
+    }
+
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn test_service_peer_uid_policy() {

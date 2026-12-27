@@ -93,6 +93,8 @@ use crate::ui_session_interface::SessionPermissionConfig;
 
 pub use super::lang::*;
 
+mod login_method;
+
 #[cfg(not(target_os = "linux"))]
 mod audio_playback;
 #[cfg(target_os = "windows")]
@@ -443,29 +445,23 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
+            let mut conn =
+                connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT).await?;
+            // remotedisplay: encrypted, and the host's key comes back to be checked against
+            // the pin before any login (decision 0041).
+            let host_key = crate::host_key::controller_handshake(&mut conn).await?;
             return Ok((
-                (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
+                (conn, true, Some(host_key), None, "TCP"),
                 (0, "".to_owned()),
                 false,
             ));
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
+            let mut conn = connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?;
+            let host_key = crate::host_key::controller_handshake(&mut conn).await?;
             return Ok((
-                (
-                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
+                (conn, true, Some(host_key), None, "TCP"),
                 (0, "".to_owned()),
                 false,
             ));
@@ -502,7 +498,7 @@ impl Client {
 
         let (stop_udp_tx, stop_udp_rx) = oneshot::channel::<()>();
         let udp =
-        // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
+        // no need to care about multiple rendezvous servers case, since it is actually not used any more.
         // Shared state for UDP NAT test result
         if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
@@ -1865,6 +1861,7 @@ impl Client {
         conn_type: ConnType,
         ipv4: bool,
     ) -> ResultType<Stream> {
+        crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
         let relay_server = check_port(relay_server, RELAY_PORT);
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
@@ -2874,6 +2871,11 @@ pub struct LoginConfigHandler {
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
+    /// remotedisplay: a one-time password (the controller's command line) logs in; the
+    /// password saved for this address stays as it is, neither replaced nor removed
+    /// (decision 0046). Cleared when a password is typed in the session.
+    pub keep_saved_password: bool,
+    login_method: login_method::LoginMethod,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
@@ -2921,6 +2923,9 @@ pub struct LoginConfigHandler {
     pub enable_trusted_devices: bool,
     pub record_state: bool,
     pub record_permission: bool,
+    // remotedisplay: the host key a direct session verified and the user accepted
+    // (host_key::confirm); the login proof is bound to it (decision 0041).
+    pub direct_host_key: Option<Vec<u8>>,
 }
 
 impl Deref for LoginConfigHandler {
@@ -2951,6 +2956,7 @@ impl LoginConfigHandler {
         adapter_luid: Option<i64>,
         shared_password: Option<String>,
         conn_token: Option<String>,
+        login_method: &str,
     ) {
         let mut id = id;
         if id.contains("@") {
@@ -2991,8 +2997,16 @@ impl LoginConfigHandler {
 
         self.id = id;
         self.conn_type = conn_type;
-        let config = self.load_config();
+        self.login_method = Default::default();
+        if !login_method.is_empty() && !self.set_login_method(login_method) {
+            log::warn!("Failed to initialize login method: {}", login_method);
+        }
+        let mut config = self.load_config();
         self.remember = !config.password.is_empty();
+        // remotedisplay: every session starts with the controller's clipboard setting, whatever
+        // the peer file says; the session menu changes only the session in progress, and
+        // `save_config` keeps it when a setter reloads the file (decision 0046).
+        config.disable_clipboard.v = !crate::controller_settings::share_clipboard();
         self.config = config;
 
         let conn_token = conn_token
@@ -3069,6 +3083,9 @@ impl LoginConfigHandler {
     /// Check if the client should auto login.
     /// Return password if the client should auto login, otherwise return empty string.
     pub fn should_auto_login(&self) -> String {
+        if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
+            return String::new();
+        }
         let l = self.lock_after_session_end.v;
         let a = !self.get_option("auto-login").is_empty();
         let p = self.get_option("os-password");
@@ -3090,8 +3107,12 @@ impl LoginConfigHandler {
     /// # Arguments
     ///
     /// * `config` - [`PeerConfig`] to save.
-    pub fn save_config(&mut self, config: PeerConfig) {
+    pub fn save_config(&mut self, mut config: PeerConfig) {
         config.store(&self.id);
+        // remotedisplay: the clipboard state is the session's: set at `initialize` from the
+        // controller's setting and changed by the session menu, never taken back from a
+        // config reloaded from the peer file (decision 0046).
+        config.disable_clipboard = self.config.disable_clipboard.clone();
         self.config = config;
     }
 
@@ -3270,8 +3291,10 @@ impl LoginConfigHandler {
             })
             .into();
         } else if name == "disable-clipboard" {
-            config.disable_clipboard.v = !config.disable_clipboard.v;
-            option.disable_clipboard = (if config.disable_clipboard.v {
+            // remotedisplay: the session's state, not the peer file's (decision 0046);
+            // `save_config` below keeps it.
+            self.config.disable_clipboard.v = !self.config.disable_clipboard.v;
+            option.disable_clipboard = (if self.config.disable_clipboard.v {
                 BoolOption::Yes
             } else {
                 BoolOption::No
@@ -3714,11 +3737,18 @@ impl LoginConfigHandler {
         };
         let mut config = self.load_config();
         config.info = serde.clone();
+        // remotedisplay: the file may have gone since the pin was written (a recent-peers load
+        // drops files without peer info), and this write would leave the pin out.
+        if let Some(key) = self.direct_host_key.as_deref() {
+            config.host_key = crate::host_key::encode(key);
+        }
         let password = self.password.clone();
         let password0 = config.password.clone();
         let remember = self.remember;
         let hash = self.hash.clone();
-        if remember {
+        if self.keep_saved_password {
+            // remotedisplay: see `keep_saved_password`.
+        } else if remember && !self.skips_saved_password() {
             // remember is true: use PeerConfig password or ui login
             // not sync shared password to recent
             if !password.is_empty()
@@ -3728,7 +3758,7 @@ impl LoginConfigHandler {
                 config.password = password.clone();
                 log::debug!("remember password of {}", self.id);
             }
-        } else {
+        } else if !self.skips_saved_password() {
             if self.password_source.is_personal_ab(&password) {
                 // sync personal ab password to recent automatically
                 config.password = password.clone();
@@ -3755,7 +3785,8 @@ impl LoginConfigHandler {
         #[cfg(feature = "flutter")]
         {
             // sync connected password to personal ab automatically if it is not shared password
-            if !config.password.is_empty()
+            if !self.skips_saved_password()
+                && !config.password.is_empty()
                 && !self.password_source.is_shared_ab(&password, &hash)
                 && !self.password_source.is_personal_ab(&password)
             {
@@ -3956,6 +3987,9 @@ impl LoginConfigHandler {
             avatar,
             ..Default::default()
         };
+        if self.skips_saved_password() {
+            lr.password.clear();
+        }
         match self.conn_type {
             ConnType::FILE_TRANSFER => lr.set_file_transfer(FileTransfer {
                 dir: self.get_remote_dir(),
@@ -4893,6 +4927,20 @@ pub async fn handle_hash(
             lc.write().unwrap().password_source = Default::default();
         }
     }
+    // remotedisplay: the saved password of another address with this session's verified host
+    // key pinned: the same computer (decision 0041).
+    if password.is_empty() {
+        let borrowed = {
+            let lc = lc.read().unwrap();
+            lc.direct_host_key
+                .as_deref()
+                .and_then(|key| crate::host_key::borrowed_password(lc.get_id(), key))
+        };
+        if let Some(borrowed) = borrowed {
+            password = borrowed;
+            lc.write().unwrap().password_source = Default::default();
+        }
+    }
     // personal ab password
     if password.is_empty() {
         try_get_password_from_personal_ab(lc.clone(), &mut password);
@@ -4912,10 +4960,14 @@ pub async fn handle_hash(
 
     lc.write().unwrap().password = password.clone();
 
+    let request_approval = lc.read().unwrap().skips_saved_password();
+
     let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
     let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
     if is_terminal && is_terminal_admin {
-        if password.is_empty() {
+        if request_approval {
+            interface.msgbox("terminal-admin-login-request-approval", "", "", "");
+        } else if password.is_empty() {
             interface.msgbox("terminal-admin-login-password", "", "", "");
         } else {
             interface.msgbox("terminal-admin-login", "", "", "");
@@ -4926,14 +4978,23 @@ pub async fn handle_hash(
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
-        interface.msgbox("input-password", "Password Required", "", "");
+        if !request_approval {
+            interface.msgbox("input-password", "Password Required", "", "");
+        }
         Vec::new()
     } else {
-        let mut hasher = Sha256::new();
-        hasher.update(&password);
-        hasher.update(&hash.challenge);
-        hasher.finalize()[..].into()
+        let host_key = lc.read().unwrap().direct_host_key.clone();
+        crate::host_key::login_proof(&password, hash.challenge.as_bytes(), host_key.as_deref())
     };
+
+    if request_approval {
+        interface.msgbox(
+            "wait-remote-accept-nook",
+            "Prompt",
+            "Please wait for the remote side to accept your session request...",
+            "",
+        );
+    }
 
     if let Err(error) = send_login(
         lc.clone(),
@@ -5037,13 +5098,19 @@ pub async fn handle_login_from_ui(
         hasher.update(&lc.read().unwrap().hash.salt);
         let res = hasher.finalize();
         lc.write().unwrap().remember = remember;
+        // remotedisplay: a typed password is saved, or not, as the user chose.
+        lc.write().unwrap().keep_saved_password = false;
         res[..].into()
     };
     lc.write().unwrap().password = hash_password.clone();
-    let mut hasher2 = Sha256::new();
-    hasher2.update(&hash_password[..]);
-    hasher2.update(&lc.read().unwrap().hash.challenge);
-    hash_password = hasher2.finalize()[..].to_vec();
+    hash_password = {
+        let lc = lc.read().unwrap();
+        crate::host_key::login_proof(
+            &hash_password,
+            lc.hash.challenge.as_bytes(),
+            lc.direct_host_key.as_deref(),
+        )
+    };
 
     send_login(
         lc.clone(),
@@ -5384,6 +5451,8 @@ lazy_static::lazy_static! {
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
     msgtype == "error"
         && title == "Connection Error"
+        // remotedisplay: the direct handshake's refusals are final (decision 0041).
+        && !crate::host_key::is_final_error(text)
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -5953,6 +6022,33 @@ mod webrtc_race_tests {
 mod trusted_devices_tests;
 
 #[cfg(test)]
+mod auto_login_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_os_password_skips_auto_login_with_a_saved_password() {
+        let mut login = LoginConfigHandler::default();
+        login.config.lock_after_session_end.v = true;
+        let options = &mut login.config.options;
+        options.insert("auto-login".into(), "Y".into());
+        options.insert("os-password".into(), "saved".into());
+
+        let key = keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD;
+        let settings = &config::BUILTIN_SETTINGS;
+        let previous = settings.write().unwrap().insert(key.into(), "Y".into());
+        let hidden = login.should_auto_login();
+        settings.write().unwrap().remove(key);
+        let visible = login.should_auto_login();
+        if let Some(value) = previous {
+            settings.write().unwrap().insert(key.into(), value);
+        }
+
+        assert!(hidden.is_empty());
+        assert_eq!(visible, "saved");
+    }
+}
+
+#[cfg(test)]
 mod kx_tests {
     use super::*;
     use hbb_common::{
@@ -6088,5 +6184,38 @@ mod kx_tests {
         let (seen, decrypted) = handshake(KX_VERSION_LATEST, Some(0)).await;
         assert_eq!(seen.picked, 1);
         assert!(!seen.decrypted && !decrypted);
+    }
+}
+
+// remotedisplay: the session's clipboard state survives the peer-file reloads (decision 0046).
+#[cfg(test)]
+mod rdmc_clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn the_session_keeps_its_clipboard_state() {
+        let id = "rdmc-test-clipboard-session";
+        PeerConfig::remove(id);
+        let mut file = PeerConfig::default();
+        file.disable_clipboard.v = false;
+        file.store(id);
+        for start_off in [true, false] {
+            let mut lc = LoginConfigHandler::default();
+            lc.id = id.to_owned();
+            lc.config.disable_clipboard.v = start_off;
+            // what handle_peer_info and the other setters do: reload the file and save it
+            let config = lc.load_config();
+            lc.save_config(config);
+            assert_eq!(lc.get_toggle_option("disable-clipboard"), start_off);
+            assert_eq!(lc.disable_clipboard.v, start_off);
+            // the session menu changes the session, not the file
+            lc.toggle_option("disable-clipboard".to_owned());
+            assert_eq!(lc.get_toggle_option("disable-clipboard"), !start_off);
+            let config = lc.load_config();
+            lc.save_config(config);
+            assert_eq!(lc.get_toggle_option("disable-clipboard"), !start_off);
+            assert!(!PeerConfig::load(id).disable_clipboard.v);
+        }
+        PeerConfig::remove(id);
     }
 }

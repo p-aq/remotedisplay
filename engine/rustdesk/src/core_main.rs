@@ -43,9 +43,23 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 /// If it returns [`Some`], the action determines whether to start the UI or report failure.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn core_main() -> Option<CoreMainAction> {
+    // remotedisplay: before anything reads the configuration (decision 0044).
+    #[cfg(target_os = "macos")]
+    crate::platform::macos_identity::install_secret_store();
+    // Before global_init: with drm its is_x11() can read Config (allow-drm-capture), and Config
+    // loads from a path named after the custom client's app name. global_init's first two steps
+    // run first, for the custom client: its signature check uses libsodium, and the probe child
+    // must not get past its dispatch. global_init repeats both.
+    #[cfg(all(target_os = "linux", feature = "drm"))]
+    {
+        crate::common::init_sodium();
+        crate::platform::linux::dispatch_wayland_display_probe();
+        crate::load_custom_client();
+    }
     if !crate::common::global_init() {
         return None;
     }
+    #[cfg(not(all(target_os = "linux", feature = "drm")))]
     crate::load_custom_client();
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
@@ -77,6 +91,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 "--view-camera",
                 "--port-forward",
                 "--terminal",
+                "--terminal-admin",
                 "--rdp",
             ]
             .contains(&arg.as_str())
@@ -188,7 +203,19 @@ pub fn core_main() -> Option<CoreMainAction> {
             log_name = name;
         }
     }
-    hbb_common::init_log(false, &log_name);
+    // remotedisplay: the reports the server app asks for every few seconds write no log file of
+    // their own: each run would start a new one (decision 0045).
+    #[cfg(all(target_os = "macos", not(feature = "flutter")))]
+    let log_name = if crate::log_files::is_polled_report(&log_name) {
+        None
+    } else {
+        Some(log_name)
+    };
+    #[cfg(not(all(target_os = "macos", not(feature = "flutter"))))]
+    let log_name = Some(log_name);
+    if let Some(log_name) = log_name {
+        hbb_common::init_log(false, &log_name);
+    }
 
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
@@ -432,7 +459,6 @@ pub fn core_main() -> Option<CoreMainAction> {
                     // this file every 2s, never sees a torn/partial JSON (which would
                     // make its permission checklist flicker and could trigger a mid-
                     // session engine restart).
-                    let tmp = format!("{}.tmp", path);
                     // remotedisplay: plus the owner's switch (decision 0009). Booleans
                     // only: the app reads this file as [String: Bool].
                     let fwd = crate::server::device_forward::is_allowed();
@@ -440,32 +466,28 @@ pub fn core_main() -> Option<CoreMainAction> {
                         "{{\"accessibility\":{},\"screen\":{},\"device_forward\":{}}}",
                         acc, scr, fwd
                     );
-                    if std::fs::write(&tmp, &body).is_ok() {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
+                    write_status_file(&path, &body);
                     // remotedisplay: who is sending a camera or microphone, in its own
                     // file, for the app's menu and badge (decision 0009).
                     let path = format!(
                         "{}/Library/Application Support/rdmc-forwarding.json",
                         home
                     );
-                    let tmp = format!("{}.tmp", path);
-                    let body = crate::server::device_forward::forwarding_json();
-                    if std::fs::write(&tmp, &body).is_ok() {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
-                    // remotedisplay: who is connected, by name, for the app's Active
-                    // sessions and menu (decision 0009).
+                    write_status_file(&path, &crate::server::device_forward::forwarding_json());
+                    // remotedisplay: who is connected, by name and kind of session, for the
+                    // app's Active sessions, menu and notifications (decisions 0009, 0045).
                     let path = format!(
                         "{}/Library/Application Support/rdmc-sessions.json",
                         home
                     );
-                    let tmp = format!("{}.tmp", path);
-                    let body = crate::server::session_names::sessions_json();
-                    if std::fs::write(&tmp, &body).is_ok() {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    write_status_file(&path, &crate::server::session_names::sessions_json());
+                    // remotedisplay: launchd's engine.log has no rotation of its own (0045).
+                    crate::log_files::rotate_stderr_file_if_due();
+                    // remotedisplay: every 2 s, and at once when a session starts or ends, so
+                    // the app sees one that lasts less than its 2 s poll (decision 0045).
+                    crate::server::session_names::wait_for_change(
+                        std::time::Duration::from_secs(2),
+                    );
                 });
                 // remotedisplay: ALL input on macOS (mouse/keyboard) is dispatched to
                 // `QUEUE = Queue::main()` (the main thread's queue). The Flutter
@@ -555,30 +577,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             // remotedisplay: sets the permanent password WITHOUT the is_installed/root gate.
             // The serverless LAN-only server runs at the user level (not as an installed
             // RustDesk.app), so --password doesn't work; this talks to the running
-            // --server over IPC (same user) and applies/persists the password.
-            // The password comes on stdin (one line) when no argument is given: an
-            // argument would show up in `ps` for every user on the Mac.
+            // --server over IPC (same user) and applies/persists the password. It asks for the
+            // current password, or macOS's owner check with --forgot (decision 0042).
             if !is_cli_setting_change_disabled()
                 && !config::Config::is_disable_change_permanent_password()
-                && (args.len() == 1 || args.len() == 2)
             {
-                let password = if args.len() == 2 {
-                    Some(args[1].to_owned())
-                } else {
-                    let mut line = String::new();
-                    std::io::stdin()
-                        .read_line(&mut line)
-                        .ok()
-                        .map(|_| line.trim_end_matches(['\r', '\n']).to_owned())
-                        .filter(|p| !p.is_empty())
-                };
-                match password {
-                    Some(password) => match crate::ipc::set_permanent_password(password) {
-                        Ok(_) => println!("Done!"),
-                        Err(err) => println!("set-lan-password failed: {err}"),
-                    },
-                    None => println!("set-lan-password failed: no password on stdin"),
-                }
+                crate::host_policy::cli_set_lan_password(&args);
             }
             return None;
         } else if args[0] == "--set-device-forward" {
@@ -589,11 +593,45 @@ pub fn core_main() -> Option<CoreMainAction> {
                 use crate::server::device_forward;
                 match args.get(1).and_then(|a| device_forward::option_value(a)) {
                     Some(value) if args.len() == 2 => {
-                        crate::ipc::set_option(device_forward::OPTION, value);
-                        println!("Done!");
+                        if let Some(problem) = crate::host_policy::refused_by_running_engine() {
+                            println!("set-device-forward failed: {problem}");
+                            return None;
+                        }
+                        crate::host_policy::apply();
+                        // remotedisplay: "Done!" only once the engine applied it (decision 0044).
+                        let mut options = crate::ipc::get_options();
+                        if value.is_empty() {
+                            options.remove(device_forward::OPTION);
+                        } else {
+                            options.insert(device_forward::OPTION.to_owned(), value.to_owned());
+                        }
+                        match crate::ipc::set_options(options) {
+                            Ok(()) => println!("Done!"),
+                            Err(err) => println!("set-device-forward failed: {err}"),
+                        }
                     }
                     _ => println!("set-device-forward failed: use on or off"),
                 }
+            }
+            return None;
+        } else if args[0] == "--set-host-option" {
+            // remotedisplay: one of the server app's settings, and only those (decision 0042).
+            if !is_cli_setting_change_disabled() {
+                crate::host_policy::cli_set_host_option(&args);
+            }
+            return None;
+        } else if args[0] == "--close-session" {
+            // remotedisplay: the server app's End for one session (decision 0045).
+            crate::host_policy::cli_close_session(&args);
+            return None;
+        } else if args[0] == "--host-options" {
+            // remotedisplay: the settings in effect, for the server app's window (decision 0042).
+            crate::host_policy::cli_host_options();
+            return None;
+        } else if args[0] == "--two-factor" {
+            // remotedisplay: two-factor login's set-up, from the server app (decision 0048).
+            if !is_cli_setting_change_disabled() {
+                crate::host_2fa::cli(&args);
             }
             return None;
         } else if args[0] == "--set-unlock-pin" {
@@ -616,6 +654,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             return None;
         } else if args[0] == "--get-id" {
             println!("{}", crate::ipc::get_id());
+            return None;
+        } else if args[0] == "--host-key-fingerprint" {
+            // remotedisplay: what the server app shows, for the owner to compare with the
+            // controller's first-connection prompt (decision 0041). Empty until the service
+            // has made the key.
+            println!("{}", crate::host_key::own_fingerprint());
             return None;
         } else if args[0] == "--set-id" {
             if is_cli_setting_change_disabled() {
@@ -674,7 +718,11 @@ pub fn core_main() -> Option<CoreMainAction> {
                     let options = crate::ipc::get_options();
                     println!("{}", options.get(&args[1]).unwrap_or(&"".to_owned()));
                 } else if args.len() == 3 {
+                    #[cfg(all(target_os = "linux", feature = "drm"))]
+                    let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
                     crate::ipc::set_option(&args[1], &args[2]);
+                    #[cfg(all(target_os = "linux", feature = "drm"))]
+                    crate::ipc::sync_drm_capture_to_service_blocking(drm_capture_was_on);
                 }
             } else {
                 println!("Installation and administrative privileges required!");
@@ -927,7 +975,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--connect" | "--play" | "--file-transfer" | "--view-camera" | "--port-forward"
-            | "--terminal" | "--rdp" => {
+            | "--terminal" | "--terminal-admin" | "--rdp" => {
                 authority = Some((&arg.to_string()[2..]).to_owned());
                 id = args.next();
             }
@@ -938,6 +986,9 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             "--relay" => {
                 param_array.push(format!("relay=true"));
+            }
+            "--request-approval" => {
+                param_array.push("request-approval=true".to_owned());
             }
             // inner
             "--switch_uuid" => {
@@ -1071,6 +1122,29 @@ fn parse_silent_install_args(args: &[String]) -> (Option<bool>, bool) {
 fn is_quick_support_exe(exe: &str) -> bool {
     let exe = exe.to_lowercase();
     exe.contains("-qs-") || exe.contains("-qs.exe") || exe.contains("_qs.exe")
+}
+
+/// remotedisplay: one of the status files the server app reads (decision 0009), whole or not
+/// at all (temp file + rename: the app, which reads it every 2 s, never sees a torn JSON) and
+/// readable by this user only, whatever the folder's or the umask's modes (decision 0045). The
+/// temp file is made anew each time, and never through a link: whatever is at its path goes
+/// first (a link is removed, not followed).
+#[cfg(all(target_os = "macos", not(feature = "flutter")))]
+fn write_status_file(path: &str, body: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = format!("{}.tmp", path);
+    let _ = std::fs::remove_file(&tmp);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(hbb_common::libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(body.as_bytes()));
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 // remotedisplay: headless connection manager for builds without flutter (no sciter).

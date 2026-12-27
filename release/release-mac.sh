@@ -5,6 +5,8 @@
 #   RDMC-<ver>-macos-client.dmg          macOS client (client/build-sign.sh + hdiutil)
 #   RDMC-Server-<ver>-macos.dmg          Remote Display MC Server.app (server-mac/make sign)
 #   RDMC-<ver>-ios.ipa                   iOS client signed with the development cert
+# Each DMG carries LICENSE.txt, NOTICE.md and THIRD-PARTY-LICENSES.txt beside the app; the
+# server's also carries BlackHole-LICENSE.txt, for its microphone driver (#106).
 # With --upload it publishes them itself; release/release-fetch-mac.ps1 on the Windows PC is
 # the alternative when the Mac's gh can't publish (scp, then upload from there).
 #
@@ -86,11 +88,21 @@ notarize_app() { # notarize_app <App.app>: verify the signature, notarize a zip 
   xcrun stapler staple -q "$app"; echo "stapled: $app"
 }
 
-make_dmg() { # make_dmg <App.app> <output.dmg> <volname>
+make_dmg() { # make_dmg <App.app> <output.dmg> <volname> [<licence file> <its name in the DMG>]...
   local app="$1" dmg="$2" vol="$3" stage
+  shift 3
   stage=$(mktemp -d); cp -R "$app" "$stage/"; ln -s /Applications "$stage/Applications"
-  # AGPL: ship the license text and the third-party notices with the binaries.
+  # The licences travel with the binaries (#106): the AGPL text and the notices; the licences
+  # and patent grants of the codec libraries the engine links, which both apps contain (LGPL
+  # 2.1 and the BSD licences ask for them with the binary); and any the caller adds, such as
+  # BlackHole's GPL-3.0, which sections 4 and 6 want with the server's microphone driver.
   cp "$ROOT/LICENSE" "$stage/LICENSE.txt"; cp "$ROOT/NOTICE.md" "$stage/NOTICE.md"
+  cp "$ROOT/THIRD-PARTY-LICENSES.txt" "$stage/THIRD-PARTY-LICENSES.txt"
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || { echo "make_dmg: $1 has no name for the DMG" >&2; rm -rf "$stage"; exit 1; }
+    cp "$1" "$stage/$2"; shift 2
+  done
+  echo "dmg contents: $(cd "$stage" && ls | tr '\n' ' ')"
   rm -f "$dmg"; hdiutil create -volname "$vol" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
   rm -rf "$stage"
   if [ $NOTARIZE = 1 ]; then # signed + notarized + stapled DMG: Gatekeeper accepts it offline too
@@ -141,11 +153,48 @@ CODECS_MACOS=$(for a in "$CODECS"/*.a; do otool -l "$a"; done | awk '$1 == "mino
 if [ -z "$CODECS_MACOS" ] || ! macos_le "$CODECS_MACOS" "$CLIENT_MACOS"; then
   echo "ERROR: the codec libraries in $CODECS need macOS ${CODECS_MACOS:-?}, newer than $CLIENT_MACOS: rebuild them (release/README.md)"; exit 1
 fi
+#    Libraries from before the triplet's -ffile-prefix-map (#109) would fail
+#    check-build-paths.sh only after both engine builds: stop here instead. Their configure
+#    lines name vcpkg's packages and installed folders, never buildtrees.
+UNMAPPED=$(for a in "$CODECS"/*.a; do LC_ALL=C grep -aoE '[A-Za-z0-9._+@/-]*/buildtrees/(aom|ffmpeg|libjpeg-turbo|libvpx|libyuv|opus)/' "$a" || true; done \
+  | { grep -vc '^/vcpkg/buildtrees/' || true; })
+if [ "$UNMAPPED" != 0 ]; then
+  echo "ERROR: the codec libraries in $CODECS have $UNMAPPED source path(s) not mapped to /vcpkg/: rebuild them with the overlay triplet (release/README.md)"; exit 1
+fi
+#    No path of this Mac and no LC_RPATH into its Rust toolchain in the engine (#109):
+#    - Upstream's `[profile.release] rpath = true` (engine/rustdesk/Cargo.toml) gives both
+#      binaries an LC_RPATH to rustup's lib/rustlib folder, relative to target/release. They
+#      load no Rust dylib (otool -L), and the controller disables library validation, so
+#      CARGO_PROFILE_RELEASE_RPATH=false leaves it out. rpath = true is also what gives the
+#      client library its @rpath install name, which the Runner records when Xcode links it:
+#      without it ld writes the absolute target/release/deps path, so the library's build
+#      passes the install name itself (checked below).
+#    - --remap-path-prefix for this checkout, CARGO_HOME and RUSTUP_HOME: panic messages and
+#      file!() carry the source path of every crate (path, crates.io and git). It goes in
+#      CARGO_TARGET_<host>_RUSTFLAGS, which cargo adds to .cargo/config.toml's
+#      target.'cfg(target_os="macos")' rustflags. RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS would
+#      replace those and drop the __CGPreLoginApp section rdmcd needs at the login window
+#      (checked below). Cargo splits the variable at spaces, so no path may have one.
+#    - The codec libraries come without vcpkg's folders in their asserts: the overlay triplet
+#      builds them with -ffile-prefix-map. Libraries built before it stop the release above.
+#    What stays, by choice, is in release/check-build-paths.sh.
+if [ -n "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}" ]; then   # set at all, even empty, cargo uses it
+  echo "ERROR: unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS: they replace engine/rustdesk/.cargo/config.toml's rustflags and the remap"; exit 1
+fi
+HOST_TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+REMAP=""
+for p in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup" \
+         "$ROOT=/rdmc" "$(cd "$ROOT" && pwd -P)=/rdmc"; do
+  case "$p" in *[[:space:]]*) echo "ERROR: --remap-path-prefix can't take a path with a space: $p"; exit 1;; esac
+  REMAP="$REMAP --remap-path-prefix=$p"
+done
 # The crates that use the codec libraries keep the path and headers of their last build, and
 # cargo doesn't see either change: build them again, so what gets linked is what was checked.
 ( cd "$ROOT/engine/rustdesk" \
+  && export CARGO_PROFILE_RELEASE_RPATH=false "CARGO_TARGET_$(printf '%s' "$HOST_TRIPLE" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=${REMAP# }" \
   && cargo clean --release -p scrap -p hwcodec -p magnum-opus \
-  && MACOSX_DEPLOYMENT_TARGET="$CLIENT_MACOS" CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --features flutter,hwcodec --lib \
+  && MACOSX_DEPLOYMENT_TARGET="$CLIENT_MACOS" CARGO_PROFILE_RELEASE_STRIP=false cargo rustc --release --features flutter,hwcodec --lib \
+       -- -C link-arg=-Wl,-install_name,@rpath/liblibrustdesk.dylib \
   && strip -x target/release/liblibrustdesk.dylib \
   && MACOSX_DEPLOYMENT_TARGET="$SERVER_MACOS" cargo build --release --features hwcodec,screencapturekit --bin rustdesk )
 check_engine_macos() { # check_engine_macos <binary> <macOS>
@@ -157,6 +206,17 @@ check_engine_macos() { # check_engine_macos <binary> <macOS>
 }
 check_engine_macos "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" "$CLIENT_MACOS"
 check_engine_macos "$ROOT/engine/rustdesk/target/release/rustdesk" "$SERVER_MACOS"
+# The install name the Runner will load the library by, and the section the login window
+# looks for in rdmcd (see the engine build above).
+ENGINE_ID=$(otool -D "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" | sed -n 2p)
+if [ "$ENGINE_ID" != "@rpath/liblibrustdesk.dylib" ]; then
+  echo "ERROR: liblibrustdesk.dylib's install name is ${ENGINE_ID:-?}, not @rpath/liblibrustdesk.dylib"; exit 1
+fi
+if ! otool -l "$ROOT/engine/rustdesk/target/release/rustdesk" | grep -c 'segname __CGPreLoginApp' > /dev/null; then   # -c reads it all: no SIGPIPE under pipefail
+  echo "ERROR: rdmcd has no __CGPreLoginApp section (engine/rustdesk/.cargo/config.toml's rustflags were replaced)"; exit 1
+fi
+bash "$ROOT/release/check-build-paths.sh" \
+  "$ROOT/engine/rustdesk/target/release/liblibrustdesk.dylib" "$ROOT/engine/rustdesk/target/release/rustdesk" || exit 1
 echo "engine: client library macOS $CLIENT_MACOS, rdmcd macOS $SERVER_MACOS, codec libraries $CODECS_MACOS"
 # Each app must declare the macOS its engine is built for, and nothing inside it may need a
 # newer one: LSMinimumSystemVersion (server-mac/Info.plist; the client's comes from its
@@ -196,6 +256,7 @@ if [ $SKIP_CLIENT = 0 ]; then
   STAGED="$ROOT/client/build/macos/Build/Products/Release/Remote Display MC.app"
   rm -rf "$STAGED"; cp -R "$CLIENT_APP" "$STAGED"
   check_bundle_macos "$STAGED" "$CLIENT_MACOS"
+  bash "$ROOT/release/check-build-paths.sh" "$STAGED" || exit 1
   notarize_app "$STAGED"
   make_dmg "$STAGED" "$OUT/RDMC-$VER-macos-client.dmg" "Remote Display MC"
 fi
@@ -210,8 +271,10 @@ if [ $SKIP_SERVER = 0 ]; then
   # The rdmcd it ships: ENGINE_BIN may be another binary than the one checked above.
   bash "$ROOT/release/check-macos-imports.sh" \
     "$ROOT/server-mac/.build/Remote Display MC Server.app/Contents/MacOS/rdmcd" "$SERVER_MACOS" || exit 1
+  bash "$ROOT/release/check-build-paths.sh" "$ROOT/server-mac/.build/Remote Display MC Server.app" || exit 1
   notarize_app "$ROOT/server-mac/.build/Remote Display MC Server.app"
-  make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server"
+  make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server" \
+    "$ROOT/server-mac/AudioDriver/BlackHole/LICENSE" BlackHole-LICENSE.txt
 fi
 
 # 4) iOS: signed build (development) packaged as a .ipa (Payload/). Install with
@@ -225,7 +288,7 @@ if [ $SKIP_IOS = 0 ]; then
   rm -rf "$stage"; echo "ipa: $OUT/RDMC-$VER-ios.ipa"
 fi
 
-echo "OK -> $OUT"; ls -la "$OUT" | grep -E "RDMC-"
+echo "OK -> $OUT"; ls -la "$OUT"/RDMC-*
 
 # 5) Upload to GitHub Releases in $RELEASE_REPO (gh authenticated as an account that can publish there).
 if [ "$UPLOAD" = 1 ]; then
@@ -245,11 +308,21 @@ if [ "$UPLOAD" = 1 ]; then
   if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$SHA" ]; then
     echo "ERROR: $TAG in $RELEASE_REPO is commit $TAG_SHA, not $SHA; bump the version"; exit 1
   fi
+  # FFmpeg's source goes beside the binaries that contain it (LGPL 2.1 section 6(d);
+  # THIRD-PARTY-LICENSES.txt says so, #106): the archive the build used, as vcpkg named it,
+  # checked against the SHA-512 that the port pins.
+  FF_PORT="$ROOT/engine/rustdesk/res/vcpkg/ffmpeg"
+  FF_VER="$(sed -n 's/^ *"version": *"\(.*\)",*$/\1/p' "$FF_PORT/vcpkg.json")"
+  FF_SRC="$VCPKG_ROOT/downloads/ffmpeg-ffmpeg-n$FF_VER.tar.gz"
+  FF_SHA="$(awk '$1 == "SHA512" {print $2}' "$FF_PORT/portfile.cmake")"
+  [ -n "$FF_VER" ] && [ -n "$FF_SHA" ] \
+    && [ "$(shasum -a 512 "$FF_SRC" 2>/dev/null | cut -d' ' -f1)" = "$FF_SHA" ] \
+    || { echo "ERROR: $FF_SRC is missing or isn't the archive that $FF_PORT/portfile.cmake pins"; exit 1; }
   if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
     gh release create "$TAG" --repo "$RELEASE_REPO" --target "$SHA" --title "Remote Display MC $VER" --notes "Build $VER."
   fi
   # Upload only THIS version's artifacts (don't overwrite Windows's if they're already there).
   FILES=("$OUT"/RDMC-*"$VER"-*)   # "-*": 1.0.16-paq.1 leaves 1.0.16-paq.10's files out
-  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" --repo "$RELEASE_REPO" --clobber
+  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" "$FF_SRC" --repo "$RELEASE_REPO" --clobber
   echo "uploaded to GitHub Releases ($TAG)"
 fi

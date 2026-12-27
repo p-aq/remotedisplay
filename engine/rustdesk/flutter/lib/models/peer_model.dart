@@ -15,6 +15,9 @@ class Peer {
   // remotedisplay: the host's engine id ("" when unknown), the identity the home
   // groups a host's addresses by; see client/lib/home.dart.
   String machineId;
+  // remotedisplay: fingerprint of the host key pinned for this address ("" when none), the
+  // only identity a saved password is lent by (decision 0041); see client/lib/machines.dart.
+  String hostKey;
   String alias;
   List<dynamic> tags;
   bool forceAlwaysRelay = false;
@@ -44,6 +47,7 @@ class Peer {
         hostname = json['hostname'] ?? '',
         platform = json['platform'] ?? '',
         machineId = json['machine_id'] ?? '',
+        hostKey = json['host_key'] ?? '',
         alias = json['alias'] ?? '',
         tags = json['tags'] ?? [],
         forceAlwaysRelay = json['forceAlwaysRelay'] == 'true',
@@ -68,6 +72,7 @@ class Peer {
       "hostname": hostname,
       "platform": platform,
       "machine_id": machineId,
+      "host_key": hostKey,
       "alias": alias,
       "tags": tags,
       "forceAlwaysRelay": forceAlwaysRelay.toString(),
@@ -114,6 +119,7 @@ class Peer {
     required this.hostname,
     required this.platform,
     this.machineId = '',
+    this.hostKey = '',
     required this.alias,
     required this.tags,
     required this.forceAlwaysRelay,
@@ -150,6 +156,7 @@ class Peer {
         hostname == other.hostname &&
         platform == other.platform &&
         machineId == other.machineId &&
+        hostKey == other.hostKey &&
         alias == other.alias &&
         tags.equals(other.tags) &&
         forceAlwaysRelay == other.forceAlwaysRelay &&
@@ -169,6 +176,7 @@ class Peer {
         hostname: other.hostname,
         platform: other.platform,
         machineId: other.machineId,
+        hostKey: other.hostKey,
         alias: other.alias,
         tags: other.tags.toList(),
         forceAlwaysRelay: other.forceAlwaysRelay,

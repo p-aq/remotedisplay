@@ -8,8 +8,11 @@ import Foundation
 /// administrator privileges` through osascript, with the paths as its arguments.
 final class MicrophoneDriver {
     static let bundleName = "RemoteDisplayMicrophone.driver"
-    /// The driver's signing identifier (server-mac/Makefile, DRIVER_ID).
-    static let signingIdentifier = "io.github.p-aq.rdmc.server.mic"
+    /// The driver's signing identifier (server-mac/Makefile, DRIVER_ID): ".adhoc" at the end in
+    /// an ad hoc build, so that it can never pass for a release's (decision 0045).
+    static var signingIdentifier: String {
+        "io.github.p-aq.rdmc.server.mic" + (DriverInstallCommand.ownTeam == nil ? ".adhoc" : "")
+    }
     static let installedPath = "/Library/Audio/Plug-Ins/HAL/" + bundleName
     static let bundledPath = Bundle.main.bundlePath + "/Contents/Library/Audio/Plug-Ins/HAL/" + bundleName
 
@@ -51,8 +54,14 @@ final class MicrophoneDriver {
 
     func install() {
         guard Self.state(bundled: Self.bundledPath, installed: Self.installedPath) != .notBundled else { return }
-        let requirement = DriverInstallCommand.requirement(identifier: Self.signingIdentifier,
-                                                           team: DriverInstallCommand.ownTeam)
+        guard let requirement = DriverInstallCommand.requirement(
+            identifier: Self.signingIdentifier, team: DriverInstallCommand.ownTeam,
+            cdhashes: DriverInstallCommand.adHocDriverPin)
+        else {
+            onChange(Self.state(bundled: Self.bundledPath, installed: Self.installedPath),
+                     "Remote Display Microphone wasn't installed: this ad hoc build can't show that its driver is the one it was built with (the app changed since it was built or opened). Build it again with make, or sign it with your team.")
+            return
+        }
         let command = DriverInstallCommand.install(source: Self.bundledPath, destination: Self.installedPath,
                                                    staging: "/Library/Audio/Plug-Ins", requirement: requirement)
         run(Self.installScript, [command], doing: "installed")

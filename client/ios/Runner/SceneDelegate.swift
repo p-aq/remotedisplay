@@ -47,7 +47,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
   }
 
-  // Warm start by URL (rdmc://connection/new/<host>?password=…).
+  // Warm start by URL (rdmc://connection/new/<host>; the home asks first, decision 0046).
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     for context in URLContexts {
       var options: [UIApplication.OpenURLOptionsKey: Any] = [

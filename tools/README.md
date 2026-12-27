@@ -1,6 +1,6 @@
 # remotedisplay — my fork of RustDesk (serverless, LAN-only)
 
-Our own fork of **RustDesk 1.4.9**. **The fork lives in [`../engine/rustdesk`](../engine/rustdesk)** (Rust
+Our own fork of **RustDesk 1.5.5** (the commit in [`../engine/BASELINE`](../engine/BASELINE)). **The fork lives in [`../engine/rustdesk`](../engine/rustdesk)** (Rust
 code in `engine/rustdesk/src` and `engine/rustdesk/libs`, Flutter UI in `engine/rustdesk/flutter`); this
 `remotedisplay/` folder holds the deployment tooling. Working branch: `remotedisplay`.
 The build commands in this README are run from `engine/rustdesk/` (they used to be the repo root).
@@ -40,8 +40,11 @@ export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $SDKROOT"
 $VCPKG_ROOT/vcpkg install --x-install-root=$VCPKG_ROOT/installed   # only the first time
 cargo build --release
 
-# 3. SIGN with a stable certificate BEFORE granting permissions (see below) and install:
-bash ~/dev/rustdesk/remotedisplay/mac/install-host.sh <password>
+# 3. SIGN with a stable certificate BEFORE granting permissions (see below) and install.
+#    It asks for the password on the terminal (never an argument), keeps an existing
+#    configuration, and signs the engine with the hardened runtime (decision 0045):
+bash ~/dev/remotedisplay/tools/mac/install-host.sh
+# Remove it again with: bash ~/dev/remotedisplay/tools/mac/uninstall.sh --server
 ```
 
 ### The permissions (TCC) trap — lesson learned
@@ -74,7 +77,7 @@ folder, `/usr/local`, `/opt/homebrew` or shell profiles, so deleting the folder 
 | Piece | Version | Why this one |
 |---|---|---|
 | Rust (rustup, `--no-modify-path`, `RUSTUP_HOME`/`CARGO_HOME` inside `$TOOLCHAINS`) | 1.81.0 + rustfmt | Upstream's `MAC_RUST_VERSION` in `.github/workflows/flutter-build.yml` |
-| vcpkg, **full** clone, `bootstrap-vcpkg.sh -disableMetrics` | commit `9e593bb` (vcpkg tool 2026-07-27); `120deac` before the 1.5.1 engine | The manifest's baseline. A shallow clone can't resolve the manifest's version overrides. The overlay triplet `res/vcpkg-triplets/arm64-osx.cmake` builds the libraries for macOS 12.0 (decision 0039) |
+| vcpkg, **full** clone, `bootstrap-vcpkg.sh -disableMetrics` | commit `9e593bb` (vcpkg tool 2026-07-27); `120deac` before the 1.5.1 engine | The manifest's baseline. A shallow clone can't resolve the manifest's version overrides. The overlay triplet `res/vcpkg-triplets/arm64-osx.cmake` builds the libraries for macOS 12.0 (decision 0039) and without vcpkg's folders in them (`-ffile-prefix-map`, decision 0040) |
 | NASM, built from the source release | 2.16.03 | aom's port requires it even on arm64. Upstream CI warns against NASM 3.x (Homebrew's), and nasm.us's macOS binary is Intel-only, so build it: `./configure && make nasm ndisasm` |
 | pkgconf as `pkg-config`, built from source (`--disable-shared`) | 3.0.10 | `vcpkg_fixup_pkgconfig` needs it after aom builds |
 | libclang for bindgen | the Command Line Tools' (Apple clang 17) | Works; no `llvm@17` needed (deprecated in Homebrew). The engine's codecs compile, so the aom/vpx structs come out right |
@@ -94,6 +97,8 @@ export BINDGEN_EXTRA_CLANG_ARGS="-isysroot $SDKROOT"
 # from engine/rustdesk/
 $VCPKG_ROOT/vcpkg install --x-install-root=$VCPKG_ROOT/installed --clean-buildtrees-after-build
 cargo build --locked --release --features hwcodec --bin rustdesk
+# Without screencapturekit (it needs full Xcode, below) this engine sends no host sound;
+# it never sends the microphone instead (decision 0045).
 ```
 
 Results: vcpkg builds aom, ffmpeg 7.1, libjpeg-turbo, libvpx, libyuv, opus and its helper

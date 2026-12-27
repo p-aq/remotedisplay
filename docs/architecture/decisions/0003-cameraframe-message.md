@@ -14,7 +14,9 @@ to controller.
 Controller-to-host camera video travels in a new `CameraFrame` message that wraps a
 `VideoFrame` (reusing the `EncodedVideoFrames` payload) plus a capture timestamp.
 `CameraControl` carries key frame requests and bitrate the other way. Media stays
-inside the existing encrypted session: no new port, listener or relay.
+inside the existing session: no new port, listener or relay. (Correction, 2026-12-24: this
+said "encrypted session", which a direct session was not until 1.0.16-paq.2; see
+[decision 0041](0041-encrypted-direct-sessions.md).)
 
 ## Consequences
 

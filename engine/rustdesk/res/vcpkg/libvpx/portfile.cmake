@@ -213,6 +213,10 @@ else()
         else()
             set(LIBVPX_TARGET "${LIBVPX_TARGET_ARCH}-darwin17-gcc") # enable latest CPU instructions for best performance and less CPU usage on MacOS
         endif()
+        # The triplet's flags (-ffile-prefix-map, #109): configure starts from these, and
+        # unlike --extra-cflags they stay out of the configure line it builds into the library.
+        set(ENV{CFLAGS} "${VCPKG_C_FLAGS}")
+        set(ENV{CXXFLAGS} "${VCPKG_CXX_FLAGS}")
     elseif(VCPKG_TARGET_IS_IOS)
         if(VCPKG_TARGET_ARCHITECTURE STREQUAL arm)
             set(LIBVPX_TARGET "armv7-darwin-gcc")

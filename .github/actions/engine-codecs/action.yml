@@ -1,0 +1,78 @@
+name: Engine codec libraries
+description: >-
+  The libraries engine/rustdesk/vcpkg.json lists (aom, ffmpeg, libvpx, libyuv, opus,
+  libjpeg-turbo) for arm64-osx, built by vcpkg at the manifest's own baseline with the
+  repository's overlay ports and triplet, as tools/README.md describes. vcpkg's binary packages
+  are kept in the Actions cache, so a run builds only what changed. Sets VCPKG_ROOT.
+runs:
+  using: composite
+  steps:
+    - name: NASM 2.16.03
+      shell: bash
+      run: |
+        # aom's port asks for NASM even on arm64, and only 2.x works: Homebrew's is 3.x. The
+        # official build, checked against its SHA-256, as upstream RustDesk's CI does.
+        mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/nasm"
+        cd "$RUNNER_TEMP/nasm"
+        curl -fsSL --retry 3 -o nasm.zip https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+        echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm.zip" | shasum -a 256 -c -
+        unzip -q nasm.zip
+        cp nasm-2.16.03/nasm "$RUNNER_TEMP/bin/nasm"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/bin/nasm" --version
+
+    - name: vcpkg at the manifest's baseline
+      shell: bash
+      run: |
+        # A full clone: the manifest's version overrides need the registry's history.
+        baseline=$(python3 -I -c 'import json; print(json.load(open("engine/rustdesk/vcpkg.json"))["vcpkg-configuration"]["default-registry"]["baseline"])')
+        git clone --quiet https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+        git -C "$RUNNER_TEMP/vcpkg" checkout --quiet "$baseline"
+        "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+        echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+        echo "VCPKG_DISABLE_METRICS=1" >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/vcpkg-bincache"
+
+    # vcpkg names each package by a hash of its inputs (port, triplet, compiler, ...), so any
+    # earlier entry is safe to start from: what doesn't match is built again.
+    - name: Restore vcpkg's binary packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-bincache
+        key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-arm64-osx-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        restore-keys: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-arm64-osx-
+
+    - name: Build or restore the libraries
+      shell: bash
+      working-directory: engine/rustdesk
+      env:
+        VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite
+      run: |
+        touch "$RUNNER_TEMP/vcpkg-bincache/.restored"
+        if ! "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx \
+            --x-install-root="$VCPKG_ROOT/installed" --clean-buildtrees-after-build; then
+          find "$VCPKG_ROOT/buildtrees" -name '*.log' -print0 2>/dev/null \
+            | while IFS= read -r -d '' log; do echo "== $log"; tail -n 60 "$log"; done
+          exit 1
+        fi
+        ls "$VCPKG_ROOT/installed/arm64-osx/lib"
+
+    - name: Keep only the packages this run uses
+      id: built
+      shell: bash
+      run: |
+        dir="$RUNNER_TEMP/vcpkg-bincache"
+        if [ -n "$(find "$dir" -name '*.zip' -newer "$dir/.restored" -print -quit)" ]; then
+          keep="$(sed -n 's/^Abi: //p' "$VCPKG_ROOT/installed/vcpkg/status")"
+          find "$dir" -name '*.zip' | while read -r zip; do
+            grep -qxF "$(basename "$zip" .zip)" <<<"$keep" || rm -f "$zip"
+          done
+          echo "save=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save vcpkg's binary packages
+      if: steps.built.outputs.save == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-bincache
+        key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-arm64-osx-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}

@@ -41,8 +41,8 @@ Goals for v1:
 - Microphone: the controller's mic appears on the host as Remote Display Microphone, selectable as an input device.
 - Speakers: the host's system sound plays on the controller. Today the Mac host falls back to its default input device instead (see Host side).
 - Opt-in on both ends: the host owner allows forwarding once; the controller turns camera and mic on per session.
-- No new ports or servers: media travels inside the existing encrypted Remote Display session.
-- Backward compatible: older clients and hosts keep working; the new controls appear only when both sides support them.
+- No new ports or servers: media travels inside the existing Remote Display session. That session is encrypted, with the host's key checked by the controller, since 1.0.16-paq.2 ([decision 0041](../architecture/decisions/0041-encrypted-direct-sessions.md)); before that a direct session was plaintext.
+- Backward compatible: older clients and hosts keep working; the new controls appear only when both sides support them. (This held for the forwarding messages. The encrypted handshake of 1.0.16-paq.2 does not: it connects only to 1.0.16-paq.2 or later, decision 0041.)
 - Platforms: macOS controllers; macOS 14+ hosts on Apple silicon, which is what Remote Display supports today. Remote Display MC's first release, 1.0.16-paq.1, needs macOS 15 on both ([decision 0038](../architecture/decisions/0038-macos-15-minimum.md)). The releases after it need macOS 14 on hosts and macOS 12 on controllers again ([decision 0039](../architecture/decisions/0039-engine-below-macos-15.md)).
 
 Non-goals for v1:
@@ -312,10 +312,11 @@ Forwarding a camera or mic into another computer is sensitive in both directions
 |---|---|
 | A controller puts a fake face or voice into meetings on the host | Off by default; only the host owner can allow it, in the server app; the menu bar names whoever is sending |
 | The host records the controller's camera or mic | The controller turns each device on per session and nothing auto-starts; the controller's camera light shows capture |
-| Media is exposed on the network | Media rides the existing encrypted session; no new listener, port or relay |
+| Media is exposed on the network | Media rides the existing session, encrypted with the host's key checked since 1.0.16-paq.2 ([decision 0041](../architecture/decisions/0041-encrypted-direct-sessions.md); a direct session was plaintext before); no new listener, port or relay |
 | A stale feed lingers after a disconnect | The host stops the sink and shows the placeholder within 1 second of the session ending; the extension shows it on its own after 500 ms without frames, even if rdmcd has crashed |
 | A second controller takes over a live device | One sender per device; later requests get busy |
-| Another program on the host feeds Remote Display Camera | The extension can't tell which program feeds it ([decision 0033](../architecture/decisions/0033-who-may-feed-the-camera.md)), so it takes one feeder at a time and publishes which; the server app's menu and Setup name a feeder that isn't the engine. Remaining risk: a program that starts feeding before the engine holds the camera until it stops, and is only shown, not stopped |
+| Another program on the host feeds Remote Display Camera | The extension asks the kernel, by pid, how the feeder was signed, and refuses anything but `rdmcd` signed by the same team ([decision 0047](../architecture/decisions/0047-device-forwarding-robustness.md)). Where its sandbox forbids the question, it takes one feeder at a time and publishes which, and the server app's menu and Setup name a feeder that isn't the engine ([decision 0033](../architecture/decisions/0033-who-may-feed-the-camera.md)). Remaining risk in that case: a program that starts feeding before the engine holds the camera until it stops, and is only shown, not stopped. In either case: a copy of the team's `rdmcd` that another account runs, with its own controller, passes and is only shown |
+| Another program on the host plays into Remote Display Microphone | The driver can't tell who plays into its hidden feeder, so the server app asks Core Audio which programs do and names one that isn't the engine ([decision 0047](../architecture/decisions/0047-device-forwarding-robustness.md)). Remaining risk: it is only shown, not stopped; the app looks every 2 s, so a short clip can play unnamed; a program playing through an aggregate or multi-output device isn't seen |
 | A controller plays audio into the host without a request | Controller audio is accepted only while a mic forward or voice call is active for that connection; anything else is dropped (today any controller can) |
 | Malformed frames crash the host engine | Validate every width, height and frame rate before use; decode on a guarded thread; drop bad frames; fuzz the new messages |
 

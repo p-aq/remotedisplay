@@ -4,11 +4,16 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'controller_settings.dart';
+
 /// Tells the home screen when a newer release is published on GitHub. One
-/// request per launch (the GitHub API allows 60/h unauthenticated), no data
-/// about this device is sent beyond the User-Agent. The update itself stays
-/// manual: the link opens the releases page. It asks this fork's releases: the
-/// original project's don't have the camera and microphone (Paolo, 2026-11-21).
+/// request per launch (the GitHub API allows 60/h unauthenticated) to
+/// api.github.com, which sees this network's internet address and, in the
+/// User-Agent, the app's name and version; nothing else about this device is
+/// sent. The update itself stays manual: the link opens the releases page. It
+/// asks this fork's releases: the original project's don't have the camera and
+/// microphone (Paolo, 2026-11-21). Settings has an off switch, on by default
+/// like the server app's (decisions 0045, 0046).
 class UpdateCheck {
   static const releasesApi =
       'https://api.github.com/repos/p-aq/remotedisplay/releases/latest';
@@ -19,8 +24,10 @@ class UpdateCheck {
   static final ValueNotifier<String?> available = ValueNotifier(null);
   static bool _ran = false;
 
+  /// The check, once per launch, unless it is switched off; switching it on
+  /// later runs it then.
   static Future<void> run() async {
-    if (_ran) return;
+    if (_ran || !ControllerSettings.updateCheck) return;
     _ran = true;
     try {
       final info = await PackageInfo.fromPlatform();
@@ -34,7 +41,9 @@ class UpdateCheck {
         final body = await res.transform(utf8.decoder).join();
         var tag = ((jsonDecode(body) as Map)['tag_name'] ?? '').toString();
         if (tag.startsWith('v')) tag = tag.substring(1);
-        if (isNewer(tag, info.version)) available.value = tag;
+        if (isNewer(tag, info.version) && ControllerSettings.updateCheck) {
+          available.value = tag;
+        }
       }
       client.close();
     } catch (e) {

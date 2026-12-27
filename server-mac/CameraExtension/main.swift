@@ -5,8 +5,9 @@
 // One device with two streams:
 // - source: what FaceTime, Zoom and other apps read;
 // - sink: what rdmcd (src/platform/macos_camera_sink.mm) writes into
-//   through the CoreMediaIO C API. One program at a time feeds it, and the device
-//   publishes which (decision 0033, option 2), so the app can say when it isn't ours.
+//   through the CoreMediaIO C API. Only rdmcd may feed it where the kernel can tell
+//   (decision 0047); otherwise any program, one at a time, and the device publishes
+//   which (decision 0033, option 2), so the app can say when it isn't ours.
 //
 // The extension stays thin: no decoding, no networking. It forwards sink buffers to
 // the source, drains the sink even when no app is reading (so the feeder never
@@ -58,6 +59,10 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
     private let feederLock = NSLock()
     private var feederPid: pid_t?
     private var sinkRunning = false
+    /// Counts `startStream`s, so a stop's delayed release can tell that a start came after it.
+    private var sinkStarts: UInt64 = 0
+    /// Whether a `consumeNext` loop is running.
+    private var consuming = false
     private var lastSinkNs: UInt64 = 0
     private var droppedMismatched = 0
     private var sourceFormat = SourceFormat()
@@ -216,27 +221,53 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
 
     func sinkStarted() {
         queue.async {
-            guard !self.sinkRunning else { return }
+            self.sinkStarts &+= 1
             self.sinkRunning = true
+            guard !self.consuming else { return }
+            self.consuming = true
             self.consumeNext()
         }
     }
 
-    /// Known limit: `stopStream` doesn't say which client stops. If a feeder that died is
-    /// taken over (`claimSink`) before CoreMediaIO delivers its own stop, that late stop
-    /// releases the new feeder's claim and stops consuming its frames, until it starts
-    /// again. The window is the moment between a feeder's death and CoreMediaIO noticing it.
+    /// `stopStream` doesn't say which client stops. A feeder that died may be taken over
+    /// (`claimSink`) before CoreMediaIO delivers its own stop, so the stop only releases the
+    /// sink once its holder no longer streams: a late stop from an old feeder leaves the new
+    /// one feeding (issue #108, decision 0047). The check waits a moment, in case
+    /// CoreMediaIO updates its list of streaming clients after it calls `stopStream`, and
+    /// is dropped when a start comes first, as when the engine closes the sink and opens it
+    /// again to switch cameras.
     func sinkStopped() {
-        queue.async {
+        queue.async { self.releaseAfterStop(starts: self.sinkStarts, checks: 5) }
+    }
+
+    /// On `queue`: 100 ms after a stop, releases the sink unless it started again since or
+    /// its holder still streams. A holder still listed is checked again, up to `checks`
+    /// times, before the stop counts as another client's.
+    private func releaseAfterStop(starts: UInt64, checks: Int) {
+        queue.asyncAfter(deadline: .now() + .milliseconds(100)) {
+            guard self.sinkStarts == starts else { return }
+            if let holder = self.sinkClient,
+               self.sinkStream.stream.streamingClients.contains(where: { $0.clientID == holder.clientID }) {
+                if checks > 1 {
+                    self.releaseAfterStop(starts: starts, checks: checks - 1)
+                } else {
+                    log.info("A sink stop that wasn't from \(holder.pid), which keeps feeding the camera")
+                }
+                return
+            }
             self.sinkRunning = false
             self.setSinkClient(nil)
         }
     }
 
     /// Pulls the next buffer from the sink. Runs whenever the sink is started, whether
-    /// or not any app is reading the source, so the feeder's queue always drains.
+    /// or not any app is reading the source, so the feeder's queue always drains. One loop
+    /// at a time (`consuming`).
     private func consumeNext() {
-        guard sinkRunning, let client = sinkClient else { return }
+        guard sinkRunning, let client = sinkClient else {
+            consuming = false
+            return
+        }
         sinkStream.stream.consumeSampleBuffer(from: client) { [weak self] sbuf, seq, _, _, error in
             guard let self else { return }
             self.queue.async {
@@ -342,8 +373,9 @@ final class SinkSource: NSObject, CMIOExtensionStreamSource {
     func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {}
 
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool {
-        // Any feeder the check doesn't refuse outright, one at a time; the app shows a
-        // feeder other than its engine (decision 0033, option 2).
+        // Only rdmcd when the kernel can tell; when it can't, any feeder the check doesn't
+        // refuse, one at a time, and the app shows a feeder other than its engine
+        // (decisions 0033 and 0047).
         guard checkFeeder(client) != .refused else { return false }
         return device.claimSink(client)
     }
@@ -401,17 +433,18 @@ let ownTeamID: String? = {
 enum FeederCheck {
     /// rdmcd, signed by this extension's own team.
     case verified
-    /// Not shown to be rdmcd: accepted, and the app shows it (decision 0033, option 2).
+    /// Not shown to be rdmcd, because nothing could tell: accepted, and the app shows it
+    /// (decision 0033, option 2).
     case unverified
-    /// CoreMediaIO names another program.
+    /// CoreMediaIO or the kernel names another program.
     case refused
 }
 
-/// Whether the client is rdmcd signed by this extension's own team: its running
-/// code, looked up by pid, checked against the Makefile's designated requirement, or,
-/// where the sandbox refuses that lookup, the program it runs from, checked on disk.
-/// CoreMediaIO's signing identifier only refuses: it reports "unknown" for rdmcd
-/// and every other feeder tried (live session, 2026-11-19).
+/// Whether the client is rdmcd signed by this extension's own team. First the kernel's
+/// record of the running program, by pid (`kernelCheck`); where the sandbox refuses that,
+/// its running code checked against the Makefile's designated requirement, or the
+/// program it runs from, checked on disk. CoreMediaIO's signing identifier only refuses:
+/// it reports "unknown" for rdmcd and every other feeder tried (live session, 2026-11-19).
 func checkFeeder(_ client: CMIOExtensionClient) -> FeederCheck {
     let reported = client.signingID ?? "nothing"
     if reported != kFeederSigningID && reported != "unknown" && reported != "nothing" {
@@ -421,6 +454,16 @@ func checkFeeder(_ client: CMIOExtensionClient) -> FeederCheck {
     guard let team = ownTeamID else {
         log.error("Sink client \(client.pid) not verified: this extension has no team")
         return .unverified
+    }
+    switch kernelCheck(client.pid, team: team) {
+    case .rdmcd:
+        log.info("Verified sink client \(client.pid) by the kernel's record")
+        return .verified
+    case .other(let why):
+        log.error("Refused sink client \(client.pid): \(why, privacy: .public)")
+        return .refused
+    case .unavailable(let why):
+        log.error("Sink client \(client.pid): the kernel's record isn't available here (\(why, privacy: .public)); checking its code instead")
     }
     let text = "identifier \"\(kFeederSigningID)\" and anchor apple generic"
         + " and certificate leaf[subject.OU] = \"\(team)\""
@@ -444,6 +487,96 @@ func checkFeeder(_ client: CMIOExtensionClient) -> FeederCheck {
     }
     log.info("Verified sink client \(client.pid) \(path, privacy: .public) (CoreMediaIO reports \(reported, privacy: .public))")
     return .verified
+}
+
+// MARK: The kernel's record of a running program (decision 0047)
+
+// csops(2) is the kernel's code-signing call that `codesign` and the Security framework use;
+// it isn't in the public headers. Its operations and flags are those of
+// Kernel.framework's kern/cs_blobs.h and xnu's sys/codesign.h.
+@_silgen_name("csops")
+private func csops(_ pid: pid_t, _ ops: UInt32, _ buffer: UnsafeMutableRawPointer?, _ size: Int) -> Int32
+
+private let csOpsStatus: UInt32 = 0
+private let csOpsIdentity: UInt32 = 11
+private let csOpsTeamID: UInt32 = 14
+private let csOpsValidationCategory: UInt32 = 17
+private let csValid: UInt32 = 0x0000_0001
+private let csRuntime: UInt32 = 0x0001_0000
+private let csDebugged: UInt32 = 0x1000_0000
+/// Signed with an Apple Development or a Developer ID certificate, the chain checked by
+/// macOS when the program started (CS_VALIDATION_CATEGORY_DEVELOPMENT, _DEVELOPER_ID).
+private let teamCategories: Set<UInt32> = [3, 6]
+
+private let csCategoryInvalid: UInt32 = 0
+
+enum KernelCheck {
+    /// rdmcd as this team signed it: valid, hardened, never debugged.
+    case rdmcd
+    /// Another program, or not as signed; why, without the team itself.
+    case other(String)
+    /// The kernel can't say: the sandbox forbids asking (EPERM, EACCES), or the kernel has
+    /// no category for the signature's certificate. Why.
+    case unavailable(String)
+}
+
+/// What the kernel knows of `pid`'s code signature: the flags of its running code, the
+/// category of the certificate macOS checked when it started, and the identifier and team
+/// of that signature. Nothing is read from disk, which the sandbox forbids. An ad hoc
+/// program can take rdmcd's identifier, but it has no team and its category is "none";
+/// a team's category comes only with a certificate chain that macOS checked.
+func kernelCheck(_ pid: pid_t, team: String) -> KernelCheck {
+    var flags: UInt32 = 0
+    if csops(pid, csOpsStatus, &flags, MemoryLayout<UInt32>.size) != 0 {
+        return kernelRefusal(errno, "its status")
+    }
+    // The flags first: the kernel gives the other answers only for valid code, and answers
+    // EINVAL otherwise, as for an unsigned program under Rosetta.
+    if flags & csValid == 0 { return .other("its code isn't valid") }
+    if flags & csDebugged != 0 { return .other("it has been debugged") }
+    if flags & csRuntime == 0 { return .other("not hardened") }
+    let teamID: String?
+    switch kernelString(pid, csOpsTeamID) {
+    case .success(let value): teamID = value
+    case .failure(let error): return kernelRefusal(error.code, "its team")
+    }
+    if teamID != team { return .other(teamID == nil ? "no team" : "another team") }
+    let identity: String?
+    switch kernelString(pid, csOpsIdentity) {
+    case .success(let value): identity = value
+    case .failure(let error): return kernelRefusal(error.code, "its identifier")  // ERANGE: too long for ours
+    }
+    if identity != kFeederSigningID { return .other("signed as \(String((identity ?? "nothing").prefix(64)))") }
+    var category: UInt32 = 0
+    if csops(pid, csOpsValidationCategory, &category, MemoryLayout<UInt32>.size) != 0 {
+        return kernelRefusal(errno, "its certificate")
+    }
+    if category == csCategoryInvalid { return .unavailable("the kernel has no category for its certificate") }
+    if !teamCategories.contains(category) { return .other("certificate category \(category)") }
+    return .rdmcd
+}
+
+/// A failed csops call. Only the sandbox's denial means the extension can't know; any other
+/// error is the kernel's answer about the program, and refuses it.
+private func kernelRefusal(_ code: Int32, _ what: String) -> KernelCheck {
+    switch code {
+    case EPERM, EACCES: return .unavailable("errno \(code)")
+    case ESRCH: return .other("it has exited")
+    default: return .other("the kernel refused \(what) (errno \(code))")
+    }
+}
+
+struct KernelError: Error { let code: Int32 }
+
+/// An identifier or team from csops: an 8-byte header, then the string. ENOENT means the
+/// signature has none, which is an answer, not a failure.
+private func kernelString(_ pid: pid_t, _ op: UInt32) -> Result<String?, KernelError> {
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    if csops(pid, op, &buffer, buffer.count) != 0 {
+        return errno == ENOENT ? .success(nil) : .failure(KernelError(code: errno))
+    }
+    let text = buffer.dropFirst(8).prefix { $0 != 0 }
+    return .success(String(decoding: text, as: UTF8.self))
 }
 
 /// False once `pid` has exited. The sandbox may refuse signalling it, which still means it runs.

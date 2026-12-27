@@ -6,12 +6,20 @@ import SwiftUI
 struct MainWindowView: View {
     @Environment(ServerController.self) private var c
     @State private var showPasswordSheet = false
+    @State private var currentPassword = ""
     @State private var newPassword = ""
+    @State private var showNewPassword = false
+    @State private var forgotPassword = false
     @State private var passwordMsg = ""
     @State private var passwordOK = false
     @State private var saving = false
     @State private var copied: String?
     @State private var confirmRemove = false
+    @State private var showTwoFactorSheet = false
+    @State private var twoFactorReplacing = false
+    @State private var confirmTwoFactorOff = false
+    @State private var twoFactorWorking = false
+    @State private var twoFactorMsg = ""
 
     var body: some View {
         Form {
@@ -19,12 +27,20 @@ struct MainWindowView: View {
             setupSection
             if c.serviceRunning { connectSection }
             sessionsSection
+            recentSection
+            accessSection
+            twoFactorSection
+            powersSection
+            sessionEndSection
             settingsSection
             aboutSection
         }
         .formStyle(.grouped)
         .frame(width: 560, height: 700)
         .sheet(isPresented: $showPasswordSheet) { passwordSheet }
+        .sheet(isPresented: $showTwoFactorSheet) {
+            TwoFactorSheet(isPresented: $showTwoFactorSheet, replacing: twoFactorReplacing)
+        }
     }
 
     // MARK: - Status
@@ -72,7 +88,26 @@ struct MainWindowView: View {
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5)).foregroundStyle(.orange)
             }
+            if !c.serviceRunning, c.screenOK || c.accessibilityOK {
+                grantsNote
+            }
         }
+    }
+
+    /// Where the service switch is: off stops the engine, but macOS keeps its permissions, and
+    /// another program running as this user could start the engine again with them (decision
+    /// 0044). Taking them back is the owner's choice, in System Settings.
+    private var grantsNote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Turning the service off doesn't take back Screen Recording or Accessibility. While the engine keeps them, another program running as you could start it again. To take them back, turn Remote Display MC Server off in both lists; turn them on again before the next session.",
+                  systemImage: "info.circle")
+            HStack(spacing: 8) {
+                Button("Screen Recording…") { Permissions.openScreenRecordingSettings() }
+                Button("Accessibility…") { Permissions.openAccessibilitySettings() }
+            }
+            .controlSize(.small)
+        }
+        .font(.system(size: 12.5)).foregroundStyle(.secondary)
     }
 
     // MARK: - Setup checklist
@@ -89,7 +124,8 @@ struct MainWindowView: View {
                      detail: c.accessibilityOK ? "Granted" : "Required to control mouse and keyboard",
                      cta: c.accessibilityOK ? nil : "Grant…") { c.grantAccessibility() }
             checkRow(ok: c.passwordSet, title: "Permanent password",
-                     detail: c.passwordSet ? "Set — clients use it to connect" : "Clients cannot connect without it",
+                     detail: c.passwordNeedsUpgrade ? "Set · a longer one is safer: 12 characters or more"
+                        : c.passwordSet ? "Set — clients use it to connect" : "Clients cannot connect without it",
                      cta: c.passwordSet ? "Change…" : "Set…") { openPasswordSheet() }
             // Optional, so not counted as to-do: what a controller's camera and microphone need here.
             cameraRow
@@ -154,11 +190,17 @@ struct MainWindowView: View {
         case .installed where !c.deviceForwardOn: sharingOffRow
         case .installed: ("Installed · choose Remote Display Microphone in FaceTime, Zoom or any app", nil, {})
         }
+        let other = c.otherMicrophoneFeeder.map {
+            "Another program, \($0), is playing into Remote Display Microphone · apps using it hear that program"
+        }
         let error = c.microphoneError
-        let button = Self.button(row, pastError: error, clear: { c.microphoneError = nil }, hidden: false)
-        return optionalRow(title: "Microphone", detail: error ?? row.detail,
-                           ok: c.microphoneState == .installed && c.deviceForwardOn && error == nil,
-                           failed: error != nil, cta: button.cta, action: button.action)
+        let warning = error ?? other
+        let button = Self.button(row, pastError: error, clear: { c.microphoneError = nil },
+                                 // Quitting the other program clears its warning; no button goes with it.
+                                 hidden: c.microphoneState == .installed && error == nil && other != nil)
+        return optionalRow(title: "Microphone", detail: warning ?? row.detail,
+                           ok: c.microphoneState == .installed && c.deviceForwardOn && warning == nil,
+                           failed: warning != nil, cta: button.cta, action: button.action)
     }
 
     /// A row's button while it shows why a past request failed: the row's own button (OK,
@@ -232,13 +274,16 @@ struct MainWindowView: View {
             if c.lanIP == nil && c.tailscaleIP == nil {
                 Text("No network address detected").foregroundStyle(.secondary)
             }
+            if !c.hostKeyFingerprint.isEmpty { addrRow("This Mac's key", c.hostKeyFingerprint) }
         } header: {
             Text("Connect from another device")
         } footer: {
             if c.localNetworkOK == false {
                 Text("Allow… opens System Settings → Privacy & Security → Local Network; turn Remote Display MC Server on. Until then, connect by typing the address above.")
+            } else if c.tailscaleOnly {
+                Text("Direct, encrypted connection only — no relay or account. Tailscale only is on: devices connect through the Tailscale address; the local network one is refused. The first time a device connects, it shows this Mac's key: check that it matches the one above.")
             } else {
-                Text("Direct connection only — no relay or account. Clients on the same network discover this Mac automatically; otherwise enter the address above.")
+                Text("Direct, encrypted connection only — no relay or account. \(c.hostSwitch("enable-lan-discovery") ? "Clients on the same network discover this Mac automatically; otherwise enter the address above." : "Clients enter the address above.") The first time a device connects, it shows this Mac's key: check that it matches the one above.")
             }
         }
     }
@@ -285,34 +330,68 @@ struct MainWindowView: View {
 
     private var sessionsSection: some View {
         Section {
-            if c.sessions.isEmpty {
+            if c.liveSessions.isEmpty && c.sessions.isEmpty {
                 Text(c.serviceRunning ? "No one is connected" : "Service is off")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(c.sessions, id: \.self) { peer in
+                // Logged in: who, from where, what they can do, since when, and End (0045).
+                ForEach(c.liveSessions) { session in
                     HStack {
-                        Image(systemName: "laptopcomputer.and.arrow.down").foregroundStyle(.green)
-                        // A peer the engine hasn't named (still at the password, or an older
-                        // engine) shows its address alone.
-                        if let name = c.controllerName(peer) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(name).font(.system(size: 13, weight: .medium))
-                                Text(peer).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text(peer).font(.system(size: 13, design: .monospaced))
+                        Image(systemName: session.kind == "control" ? "laptopcomputer.and.arrow.down" : "eye")
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.controllerName(session.address) ?? "Unnamed controller")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("\(session.address) · \(session.kindLabel) · \(session.times)")
+                                .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("connected").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Button("End") { c.endSession(session) }.controlSize(.small)
+                    }
+                }
+                // Connected but not logged in: they see nothing of this Mac yet.
+                ForEach(c.connectionsAtThePassword, id: \.self) { peer in
+                    HStack {
+                        Image(systemName: "lock").foregroundStyle(.secondary)
+                        Text(peer).font(.system(size: 13, design: .monospaced))
+                        Spacer()
+                        Text("at the password").font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                 }
                 Button("Disconnect all", role: .destructive) { c.disconnectAll() }
+            }
+            if c.notificationsDenied {
+                HStack {
+                    Text("Notifications are off for this app: sessions show only here and as the person in the menu bar icon.")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Notification Settings…") { SessionNotifier.openSettings() }.controlSize(.small)
+                }
             }
         } header: {
             HStack {
                 Text("Active sessions")
                 Spacer()
-                if !c.sessions.isEmpty { Text("\(c.sessions.count)").foregroundStyle(.secondary) }
+                if !c.liveSessions.isEmpty { Text("\(c.liveSessions.count)").foregroundStyle(.secondary) }
+            }
+        } footer: {
+            Text("End closes one session; the controller can connect again with the password, and a TCP tunnel does so by itself at its next connection. If you don't know who it was, change the password too, or turn TCP tunnels off.")
+        }
+    }
+
+    /// The sessions that ended while this app ran (decision 0045): who was in while the owner
+    /// was away, after the notifications are gone.
+    @ViewBuilder private var recentSection: some View {
+        if !c.recentSessions.isEmpty {
+            Section("Recent sessions") {
+                ForEach(c.recentSessions, id: \.key) { session in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ServerController.displayName(session.name) ?? "Unnamed controller")
+                            .font(.system(size: 13))
+                        Text("\(session.address) · \(session.kindLabel) · \(session.times)")
+                            .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -323,20 +402,14 @@ struct MainWindowView: View {
         Section("Settings") {
             Toggle("Open at Login", isOn: Binding(
                 get: { c.launchAtLogin }, set: { c.setLaunchAtLogin($0) }))
-            HStack {
-                Text("Permanent password")
-                Spacer()
-                Text(c.passwordSet ? "••••••••" : "Not set").foregroundStyle(.secondary)
-                Button(c.passwordSet ? "Change…" : "Set…") { openPasswordSheet() }.controlSize(.small)
+            if c.serviceRunning && !c.launchAtLogin {
+                Text("The service starts at every login, but this app doesn't: after a restart nothing in the menu bar shows that this Mac accepts connections, or who is connected.")
+                    .font(.system(size: 11.5)).foregroundStyle(.orange)
             }
-            HStack {
-                Text("Access mode")
-                Spacer()
-                Text("Password only · direct IP · LAN discovery").foregroundStyle(.secondary)
-            }
-            Toggle("Let controllers share their camera and microphone", isOn: Binding(
-                get: { c.deviceForwardOn }, set: { c.setDeviceForward($0) }))
-                .disabled(!c.serviceRunning)
+            Toggle("Check for updates", isOn: Binding(
+                get: { c.updateCheckEnabled }, set: { c.updateCheckEnabled = $0 }))
+            Text("At launch and every 6 hours the app asks api.github.com for this fork's latest release, sending its version; GitHub sees this Mac's internet address. Nothing is downloaded or installed.")
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
             let camera = [.installed, .awaitingApproval].contains(c.cameraState)
             let microphone = [.installed, .outdated].contains(c.microphoneState)
             if camera || microphone {
@@ -368,6 +441,182 @@ struct MainWindowView: View {
         }
     }
 
+    // MARK: - Host settings (decision 0042)
+
+    /// A switch for one of the engine's settings, as the engine reports it. Off and greyed
+    /// until the first report.
+    private func hostToggle(_ title: String, _ key: String) -> some View {
+        Toggle(title, isOn: Binding(get: { c.hostSwitch(key) }, set: { c.setHostSwitch(key, $0) }))
+            .disabled(c.hostOptions.isEmpty)
+    }
+
+    private var accessSection: some View {
+        Section {
+            HStack {
+                Text("Permanent password")
+                Spacer()
+                Text(c.passwordSet ? "••••••••" : "Not set").foregroundStyle(.secondary)
+                Button(c.passwordSet ? "Change…" : "Set…") { openPasswordSheet() }.controlSize(.small)
+            }
+            if c.passwordNeedsUpgrade {
+                Label("This password was set before the 12-character minimum, or outside this app. It still works; a longer one is safer.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5)).foregroundStyle(.orange)
+            }
+            Toggle("Tailscale only", isOn: Binding(get: { c.tailscaleOnly }, set: { c.setTailscaleOnly($0) }))
+                .disabled(c.hostOptions.isEmpty || c.customWhitelist != nil)
+            if let custom = c.customWhitelist {
+                HStack {
+                    Text("IP whitelist")
+                    Spacer()
+                    Text(custom).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            hostToggle("Let devices on this network find this Mac", "enable-lan-discovery")
+            if let logins = c.loginSummary {
+                HStack {
+                    Text("Logins")
+                    Spacer()
+                    Text(logins.text).foregroundStyle(logins.ok ? Color.secondary : Color.red)
+                }
+            }
+        } header: {
+            Text("Who can connect")
+        } footer: {
+            Text(c.customWhitelist != nil
+                 ? "Only the addresses in the IP whitelist, which was written in the configuration by hand, can connect. To change it, turn the service off, then edit the configuration."
+                 : "Tailscale only: a device can connect only from Tailscale's address ranges (100.64.0.0/10 and fd7a:115c:a1e0::/48); any other address is turned away before it learns anything, and gets no reply to discovery. A session already open stays open.")
+        }
+    }
+
+    // MARK: - Two-factor login (decision 0048)
+
+    private var twoFactorSection: some View {
+        Section {
+            HStack {
+                Text("Two-factor login")
+                Spacer()
+                Text(c.twoFactor == nil ? "" : c.twoFactor == "unreadable" ? "Key unreadable"
+                     : c.twoFactorOn ? "On" : "Off")
+                    .foregroundStyle(c.twoFactor == "unreadable" ? Color.red : Color.secondary)
+                if c.twoFactorOn {
+                    Button("Turn Off…") { confirmTwoFactorOff = true }.controlSize(.small)
+                        .disabled(twoFactorWorking)
+                    Button("Set Up Again…") { openTwoFactorSheet(replacing: true) }.controlSize(.small)
+                        .disabled(twoFactorWorking)
+                } else {
+                    Button("Set Up…") { openTwoFactorSheet(replacing: false) }.controlSize(.small)
+                        .disabled(c.twoFactor == nil || twoFactorWorking)
+                }
+            }
+            .confirmationDialog("Turn off two-factor login?", isPresented: $confirmTwoFactorOff,
+                                titleVisibility: .visible) {
+                Button("Turn Off", role: .destructive) { turnOffTwoFactor() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("macOS asks for Touch ID or this Mac's login password first. Devices then connect with the password alone, and trusted devices are forgotten.")
+            }
+            if c.twoFactor == "unreadable" {
+                Label("The key in the login Keychain is gone or couldn't be read, so no code works and no device can log in. Set it up again, or turn it off.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5)).foregroundStyle(.red)
+            }
+            if c.twoFactorOn {
+                hostToggle("Devices can be trusted for 90 days", "enable-trusted-devices")
+                let trusted = c.trustedControllers
+                if !trusted.isEmpty {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Trusted devices")
+                        Spacer()
+                        Text(trusted.joined(separator: ", ")).foregroundStyle(.secondary)
+                            .lineLimit(2).multilineTextAlignment(.trailing)
+                        Button("Forget All") { forgetTrustedControllers() }.controlSize(.small)
+                            .disabled(twoFactorWorking)
+                    }
+                }
+            }
+            if twoFactorWorking {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(twoFactorMsg).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if !twoFactorMsg.isEmpty {
+                Text(twoFactorMsg).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Two-factor login")
+        } footer: {
+            Text(c.twoFactorOn
+                 ? "A device that connects needs the password and the 6-digit code from your authenticator app. A trusted device skips the code for 90 days, until you forget it, or until the password or the key changes; it still needs the password."
+                 : "Adds a 6-digit code from an authenticator app, such as the Passwords app on your iPhone, to the password: someone who learns the password still can't connect. The key stays in this Mac's login Keychain.")
+        }
+    }
+
+    private func openTwoFactorSheet(replacing: Bool) {
+        twoFactorMsg = ""
+        twoFactorReplacing = replacing
+        showTwoFactorSheet = true
+    }
+
+    private func turnOffTwoFactor() {
+        twoFactorWorking = true
+        twoFactorMsg = "Confirm with Touch ID or this Mac's login password…"
+        c.turnOffTwoFactor { error in
+            twoFactorWorking = false
+            twoFactorMsg = error ?? ""
+        }
+    }
+
+    private func forgetTrustedControllers() {
+        twoFactorWorking = true
+        twoFactorMsg = "Forgetting…"
+        c.forgetTrustedControllers { error in
+            twoFactorWorking = false
+            twoFactorMsg = error ?? ""
+        }
+    }
+
+    private var powersSection: some View {
+        Section {
+            Toggle("View only: no keyboard, mouse, clipboard or sound", isOn: Binding(
+                get: { c.viewOnly }, set: { c.setViewOnly($0) }))
+                .disabled(c.hostOptions.isEmpty)
+            hostToggle("Privacy mode: black out this Mac's screen", "enable-privacy-mode")
+            Toggle("Let controllers share their camera and microphone", isOn: Binding(
+                get: { c.deviceForwardOn }, set: { c.setDeviceForward($0) }))
+                .disabled(!c.serviceRunning)
+            hostToggle("Terminal", "enable-terminal")
+            hostToggle("File transfer", "enable-file-transfer")
+            hostToggle("TCP tunnels", "enable-tunnel")
+            hostToggle("Restart this Mac", "enable-remote-restart")
+        } header: {
+            Text("What a controller can do")
+        } footer: {
+            Text("Remote Display MC uses the screen, keyboard and mouse, clipboard, sound, privacy mode, and camera and microphone sharing. Terminal, file transfer, tunnels and restart are off unless you turn them on; they reach this Mac with no window on its screen. Privacy mode blacks out the screen and blocks this Mac's own keyboard and mouse until the session ends. Anyone who can control the screen can still open Terminal or Finder, and anyone who sees it can record it. A change applies to sessions that start afterwards; Disconnect all applies it now.")
+        }
+    }
+
+    private var sessionEndSection: some View {
+        Section {
+            hostToggle("Lock this Mac when the last session ends", "rd-lock-after-last-session")
+            hostToggle("Keep this Mac awake during a session", "keep-awake-during-incoming-sessions")
+            let current = c.hostSwitch("allow-auto-disconnect") ? c.autoDisconnectMinutes : 0
+            let choices = Array(Set([0, 10, 30, 60, 120, current])).sorted()
+            Picker("Disconnect an idle session", selection: Binding(
+                get: { current }, set: { c.setAutoDisconnect(minutes: $0 == 0 ? nil : $0) })) {
+                ForEach(choices, id: \.self) { minutes in
+                    Text(minutes == 0 ? "Never" : "After \(minutes) minutes").tag(minutes)
+                }
+            }
+            .disabled(c.hostOptions.isEmpty)
+        } header: {
+            Text("Sessions")
+        } footer: {
+            Text("Idle means no keyboard or mouse from the controller: a call with a shared camera but no typing counts as idle. The lock applies to sessions that could control this Mac; Disconnect all and turning the service off end sessions without locking it.")
+        }
+    }
+
     // MARK: - About
 
     private var aboutSection: some View {
@@ -378,6 +627,20 @@ struct MainWindowView: View {
                 Text("License")
                 Spacer()
                 Text("AGPL-3.0 · built on RustDesk").foregroundStyle(.secondary)
+            }
+            // LGPL 2.1 §6: among the notices shown, FFmpeg's, and where its license is (#106).
+            HStack {
+                Text("Libraries")
+                Spacer()
+                Text("FFmpeg © the FFmpeg developers, LGPL 2.1 or later, and others")
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("Their licenses")
+                Spacer()
+                Link("THIRD-PARTY-LICENSES.txt",
+                     destination: URL(string: "https://github.com/p-aq/remotedisplay/blob/HEAD/THIRD-PARTY-LICENSES.txt")!)
+                    .controlSize(.small)
             }
             // AGPL-3.0 §5(a): a modified version says so, with a date (decision 0036).
             HStack {
@@ -418,49 +681,118 @@ struct MainWindowView: View {
                 Spacer()
                 Button("Reveal in Finder") { c.revealConfig() }.controlSize(.small)
             }
+            HStack {
+                Text("Uninstall")
+                Spacer()
+                Button("Uninstall Remote Display MC Server…") { c.uninstall() }.controlSize(.small)
+            }
         }
     }
 
     // MARK: - Password sheet
 
     private func openPasswordSheet() {
-        newPassword = ""; passwordMsg = ""; passwordOK = false; saving = false; showPasswordSheet = true
+        currentPassword = ""; newPassword = ""; showNewPassword = false; forgotPassword = false
+        passwordMsg = ""; passwordOK = false; saving = false; showPasswordSheet = true
+    }
+
+    /// The engine asks for the current password while one is set, unless macOS confirms the
+    /// owner instead ("Forgot it?").
+    private var needsCurrentPassword: Bool { c.passwordSet && !forgotPassword }
+
+    private var canSavePassword: Bool {
+        !saving && newPassword.count >= ServerController.passwordMinimum
+            && (!needsCurrentPassword || !currentPassword.isEmpty)
     }
 
     private func savePassword() {
-        guard !saving, newPassword.count >= 6 else { return }
-        saving = true; passwordOK = false; passwordMsg = ""
-        c.changePassword(newPassword) { ok, msg in
+        guard canSavePassword else { return }
+        saving = true; passwordOK = false
+        passwordMsg = forgotPassword ? "Confirm with Touch ID or this Mac's login password…" : ""
+        c.changePassword(current: needsCurrentPassword ? currentPassword : nil, new: newPassword,
+                         forgot: forgotPassword) { ok, msg in
             saving = false; passwordOK = ok; passwordMsg = msg
             if ok { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { showPasswordSheet = false } }
         }
     }
 
+    /// 20 random characters in four groups of five, from lowercase letters and digits
+    /// without the ones that look alike (100 bits): easy to type on a phone, no Shift.
+    private static func generatedPassword() -> String {
+        let alphabet = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        var rng = SystemRandomNumberGenerator()
+        return (0..<4).map { _ in
+            String((0..<5).map { _ in alphabet.randomElement(using: &rng)! })
+        }.joined(separator: "-")
+    }
+
     private var passwordSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Permanent password").font(.headline)
-            Text("Clients enter this password to connect to this Mac.")
+            Text("Devices enter this password to connect to this Mac. Use \(ServerController.passwordMinimum) characters or more; a generated one is best, and each device can save it.")
                 .font(.caption).foregroundStyle(.secondary)
-            SecureField("New password", text: $newPassword)
-                .textFieldStyle(.roundedBorder).frame(width: 280)
+                .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if needsCurrentPassword {
+                HStack {
+                    SecureField("Current password", text: $currentPassword)
+                        .textFieldStyle(.roundedBorder).frame(width: 220)
+                    Button("Forgot it?") { forgotPassword = true; currentPassword = "" }
+                        .buttonStyle(.link).font(.caption)
+                }
                 .disabled(saving)
+            } else if forgotPassword {
+                Text("macOS will ask for Touch ID or this Mac's login password to confirm it's you.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Group {
+                    if showNewPassword {
+                        TextField("New password", text: $newPassword)
+                            .font(.system(size: 13, design: .monospaced))
+                    } else {
+                        SecureField("New password", text: $newPassword)
+                    }
+                }
+                .textFieldStyle(.roundedBorder).frame(width: 220)
                 .onSubmit { savePassword() }
+                Button("Generate") { newPassword = Self.generatedPassword(); showNewPassword = true }
+                    .controlSize(.small)
+                if showNewPassword && !newPassword.isEmpty {
+                    Button {
+                        // Marked concealed for clipboard managers, and kept off Universal Clipboard.
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.prepareForNewContents(with: .currentHostOnly)
+                        let item = NSPasteboardItem()
+                        item.setString(newPassword, forType: .string)
+                        item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+                        pasteboard.writeObjects([item])
+                    } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.plain).help("Copy")
+                }
+            }
+            .disabled(saving)
+            if !newPassword.isEmpty && newPassword.count < ServerController.passwordMinimum {
+                Text("\(newPassword.count) of at least \(ServerController.passwordMinimum) characters")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if saving {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                    Text(passwordMsg.isEmpty ? "Saving…" : passwordMsg).font(.caption).foregroundStyle(.secondary)
                 }
             } else if !passwordMsg.isEmpty {
                 Text(passwordMsg).font(.caption)
                     .foregroundStyle(passwordOK ? Color.secondary : Color.red)
-                    .frame(width: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { showPasswordSheet = false }.keyboardShortcut(.cancelAction)
+                    .disabled(saving)
                 Button("Save") { savePassword() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(newPassword.count < 6 || saving)
+                    .disabled(!canSavePassword)
             }
         }
         .padding(20)

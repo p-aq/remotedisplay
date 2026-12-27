@@ -33,8 +33,59 @@ final class ServerController {
     /// rdmc-sessions.json, which the engine rewrites every 2 s (decision 0009).
     /// Empty when the service is off. `sessions` stays the list: this only names its peers.
     var sessionNames: [String: String] = [:]
-    /// Whether a permanent password is set (RemoteDisplayMC.toml → password not empty).
+    /// Each logged-in session, from the same file: who, from where, what kind and since when,
+    /// with the id `rdmcd --close-session` ends it by (decision 0045). Empty when the service is
+    /// off.
+    var liveSessions: [LiveSession] = []
+    /// The sessions that ended while this app ran, newest first, at most 20: the engine lists
+    /// its last ones, and the app keeps them when the engine stops (decision 0045).
+    var recentSessions: [LiveSession] = []
+    /// A notification for each new logged-in session (decision 0045); the window and the menu
+    /// bar icon show the sessions whether or not the owner allows notifications.
+    @ObservationIgnored let notifier = SessionNotifier()
+    /// What started and ended from one read of the engine's file to the next (decision 0045).
+    @ObservationIgnored private var tracker = SessionTracker()
+    /// The owner turned notifications off for this app (System Settings), or said no.
+    var notificationsDenied = false
+    /// Whether a permanent password is set, from the engine's report (`rd-password-set`): the
+    /// engine keeps the password in the login Keychain, not in a file this app reads
+    /// (decision 0044).
     var passwordSet = false
+    /// The stored password wasn't set through the engine's own check with the 12-character
+    /// minimum (decision 0042): set before 1.0.16-paq.2, or by another route. It keeps working;
+    /// the window suggests a longer one.
+    var passwordNeedsUpgrade = false
+    static let passwordMinimum = 12
+    /// How long a change may wait for macOS's owner check (Touch ID or the login password),
+    /// which the engine shows for a change that weakens this Mac (decision 0044): its own
+    /// two minutes, and a little more.
+    static let ownerCheckTimeout: TimeInterval = 140
+    /// The engine's settings in effect, from `rdmcd --host-options` (decision 0042): the
+    /// switches and powers as "Y" or "N", the IP whitelist, the access mode and the held
+    /// security keys. Empty until first read.
+    var hostOptions: [String: String] = [:]
+    /// What the owner just chose, shown until the engine's report agrees, like
+    /// `pendingDeviceForward`.
+    private var pendingHostOptions: [String: (value: String, until: Date)] = [:]
+    @ObservationIgnored private var hostOptionsReadAt: Date?
+    @ObservationIgnored private var hostOptionsConfigDate: Date?
+    @ObservationIgnored private var hostOptionsReading = false
+    /// What the "Tailscale only" switch writes into the IP whitelist.
+    static let tailscaleOnly = "100.64.0.0/10,fd7a:115c:a1e0::/48"
+    /// One setting change at a time: each `rdmcd --set-…` reads the engine's whole option
+    /// set and writes it back, so two at once could undo each other.
+    @ObservationIgnored private let settingsQueue = DispatchQueue(label: "io.github.p-aq.rdmc.server.settings")
+    @ObservationIgnored private let microphoneQueue = DispatchQueue(label: "io.github.p-aq.rdmc.server.microphone-feeder")
+    @ObservationIgnored private var microphoneProbing = false
+    @ObservationIgnored private var settingQueues: [String: DispatchQueue] = [:]
+
+    /// The queue for one server app setting (on the main thread).
+    private func settingQueue(_ key: String) -> DispatchQueue {
+        if let queue = settingQueues[key] { return queue }
+        let queue = DispatchQueue(label: "io.github.p-aq.rdmc.server.setting.\(key)")
+        settingQueues[key] = queue
+        return queue
+    }
     /// The owner's switch for camera and microphone forwarding, as the engine reports it
     /// in rdmc-perms.json (decision 0009). Off by default.
     var deviceForwardOn = false
@@ -56,9 +107,13 @@ final class ServerController {
     /// row and the menu say so until the owner dismisses it. Kept across launches.
     var cameraUpdated = UserDefaults.standard.bool(forKey: ServerController.cameraUpdatedKey)
     static let cameraUpdatedKey = "cameraExtensionUpdated"
-    /// The program feeding Remote Display Camera when it isn't the engine: the extension
-    /// lets any program feed it, one at a time (decision 0033, option 2). Nil otherwise.
+    /// The program feeding Remote Display Camera when it isn't the engine: where the kernel
+    /// can't tell the extension who feeds it, it lets any program, one at a time (decisions
+    /// 0033 and 0047). Nil otherwise.
     var otherCameraFeeder: String?
+    /// A program other than the engine playing into Remote Display Microphone: its driver
+    /// lets any program (decision 0047). Nil otherwise.
+    var otherMicrophoneFeeder: String?
     /// When Remote Display Camera last became installed in this launch. The app leaves
     /// CoreMediaIO alone until it has been for a few seconds, so its first lookup sees the
     /// device: a process already using CoreMediaIO may never get one that appears later
@@ -72,10 +127,23 @@ final class ServerController {
     var microphoneError: String?
     @ObservationIgnored private let microphoneDriver = MicrophoneDriver()
     var engineVersion = "—"
+    /// This Mac's host key, as the controller shows it at a first connection for the owner
+    /// to compare (decision 0041); empty until the service has made the key.
+    var hostKeyFingerprint = ""
+    private var hostKeyCheckedAt: Date?
     /// Newer release published on GitHub (e.g. "1.0.3"), or nil. Checked at launch and
     /// every 6 hours; the update itself stays manual (the link opens the releases page).
     /// This fork's releases: the original project's don't have the camera and microphone.
     var updateAvailable: String?
+    /// The owner's switch for the update check (decision 0045): on unless turned off in the
+    /// window. Off, the app asks GitHub nothing.
+    var updateCheckEnabled = UserDefaults.standard.object(forKey: ServerController.updateCheckKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(updateCheckEnabled, forKey: Self.updateCheckKey)
+            if updateCheckEnabled { checkForUpdate() } else { updateAvailable = nil }
+        }
+    }
+    static let updateCheckKey = "updateCheckEnabled"
     static let releasesPage = URL(string: "https://github.com/p-aq/remotedisplay/releases/latest")!
     private static let releasesAPI = URL(string: "https://api.github.com/repos/p-aq/remotedisplay/releases/latest")!
     private var updateTimer: Timer?
@@ -105,14 +173,21 @@ final class ServerController {
     /// straight from the DMG): the bundle path is temporary and the LaunchAgent will stop starting.
     var translocated: Bool { Bundle.main.bundlePath.contains("/AppTranslocation/") }
 
-    /// Another program that listens on the service port too, by name, while the engine
-    /// runs; nil when none does. The engine lets a second listener share its port
-    /// (SO_REUSEPORT), and the one that bound last takes the connections. Beside the
-    /// original Remote Display Server, whose service no longer stops this one's, both listen
-    /// on 21118 (decision 0036).
+    /// Another program that listens on the service port, by name, while the engine runs;
+    /// nil when none does. The engine no longer shares its port (decision 0041): while
+    /// another program holds it, the engine can't listen and tries again every few seconds.
+    /// The original Remote Display Server, whose service no longer stops this one's, also
+    /// listens on 21118 (decision 0036).
     var portSharedWith: String?
 
-    var isReady: Bool { serviceRunning && screenOK && accessibilityOK && portSharedWith == nil }
+    /// How many more engines (`rdmcd --server`) of this user run besides the first. A program
+    /// can take the engine's socket away and start one of its own next to it, with settings of
+    /// its own and this app's grants (decision 0044); the app can only point it out.
+    var extraEngines = 0
+
+    var isReady: Bool {
+        serviceRunning && screenOK && accessibilityOK && portSharedWith == nil && extraEngines == 0
+    }
     var missingCount: Int {
         (serviceRunning ? 0 : 1) + (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1) + (passwordSet ? 0 : 1)
     }
@@ -120,7 +195,10 @@ final class ServerController {
         if engineProblem != nil { return "Cannot run on this Mac" }
         if !serviceRunning { return "Stopped" }
         if let other = portSharedWith {
-            return "Running · \(other) also listens on port \(Self.port): turn its service off"
+            return "Running · \(other) holds port \(Self.port): turn its service off"
+        }
+        if extraEngines > 0 {
+            return "Running · another copy of the engine runs as this user: restart this Mac if you didn't start it"
         }
         let perms = (screenOK ? 0 : 1) + (accessibilityOK ? 0 : 1)
         if perms > 0 { return "Running · \(perms) permission\(perms == 1 ? "" : "s") missing" }
@@ -132,16 +210,21 @@ final class ServerController {
     /// The name of the controller at `peer`, on one line; nil until it logs in, or when the
     /// engine doesn't write the sessions file.
     func controllerName(_ peer: String) -> String? {
-        // The controller chose it: no control or format characters (a right-to-left override
-        // would reorder the menu's line, zero-width ones would show nothing), except the
-        // joiner inside emoji; whitespace becomes single spaces.
-        let visible = sessionNames[peer]?.unicodeScalars.filter {
+        sessionNames[peer].flatMap(Self.displayName)
+    }
+
+    /// A name the controller chose, as this app shows it: no control or format characters (a
+    /// right-to-left override would reorder the menu's line, zero-width ones would show
+    /// nothing), except the joiner inside emoji; whitespace becomes single spaces. nil when
+    /// nothing visible is left.
+    static func displayName(_ raw: String) -> String? {
+        let visible = raw.unicodeScalars.filter {
             $0.properties.isWhitespace || $0 == "\u{200D}"
                 || ![.control, .format].contains($0.properties.generalCategory)
         }
-        let name = visible.map { String(String.UnicodeScalarView($0)) }?
+        let name = String(String.UnicodeScalarView(visible))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return name?.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) == true ? name : nil
+        return name.unicodeScalars.contains(where: { $0 != "\u{200D}" && $0 != " " }) ? name : nil
     }
 
     /// The menu's line for the sessions: who is connected, plus the number of sessions when
@@ -204,9 +287,10 @@ final class ServerController {
     private var sessionsPath: String {
         NSHomeDirectory() + "/Library/Application Support/rdmc-sessions.json"
     }
-    private var mainConfigPath: String { configDir + "/RemoteDisplayMC.toml" }
     private var guiDomain: String { "gui/\(getuid())" }
 
+    /// A fresh install's configuration. An existing file is left alone: the engine puts the
+    /// security keys back at every start and keeps the owner's (decision 0042).
     private let serverlessConfig = """
     rendezvous_server = '127.0.0.1'
     nat_type = 0
@@ -220,7 +304,6 @@ final class ServerController {
     direct-server = 'Y'
     direct-access-port = '21118'
     enable-check-update = 'N'
-    allow-auto-update = 'N'
     enable-lan-discovery = 'Y'
     approve-mode = 'password'
     verification-method = 'use-permanent-password'
@@ -229,8 +312,19 @@ final class ServerController {
     // MARK: - Lifecycle
 
     func start() {
+        Self.rotateIfBig(logDir + "/app.log")
         // Read at launch, while the file on disk is still the one running: root's driver check pins this team.
         NSLog("[remotedisplay] own team: %@", DriverInstallCommand.ownTeam ?? "none (ad hoc)")
+        // And, in an ad hoc build, the driver this build ships (decision 0045).
+        NSLog("[remotedisplay] driver pin: %@", DriverInstallCommand.adHocDriverPin.map { $0.joined(separator: " ") } ?? "none")
+        notifier.name = { Self.displayName($0.name) }
+        notifier.appStart = tracker.appStart
+        notifier.onDenied = { [weak self] denied in
+            self?.whenMenuClosed {
+                guard let self, self.notificationsDenied != denied else { return }
+                self.notificationsDenied = denied
+            }
+        }
         engineProblem = Self.checkEngine(at: enginePath)
         if let problem = engineProblem { NSLog("[remotedisplay] engine problem: %@", problem) }
         engineVersion = readEngineVersion()
@@ -292,6 +386,9 @@ final class ServerController {
         updateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             self?.checkForUpdate()
         }
+        // Asked once, the first time the service is wanted: the owner is setting it up then,
+        // rather than when someone connects (decision 0045).
+        if serviceDesired { notifier.requestAuthorizationIfUndecided() }
         // Only start the engine if it isn't already up. Calling setServiceEnabled
         // unconditionally would bootout+bootstrap the LaunchAgent on every app
         // launch, killing any in-progress remote session.
@@ -304,7 +401,7 @@ final class ServerController {
     /// If the user wants the service active and the engine isn't up, relaunch it
     /// (with a minimum of 10 s between attempts).
     private func ensureDesiredState() {
-        guard !quitting, serviceDesired, !serviceRunning, !firstRefresh else { return }
+        guard !quitting, !uninstalled, serviceDesired, !serviceRunning, !firstRefresh else { return }
         guard Date().timeIntervalSince(lastAutoStart) > 10 else { return }
         lastAutoStart = Date()
         NSLog("[remotedisplay] engine not running but desired → starting")
@@ -312,15 +409,28 @@ final class ServerController {
     }
 
     func refresh() {
+        // Uninstalled: nothing is read or written again (decision 0045); `--host-options` would
+        // make the engine's settings file anew.
+        guard !uninstalled else { return }
         // Nothing changes while the menu-bar menu is open (see menuOpenSince); the next
-        // tick, 2 s later, catches up.
-        if menuOpen { return }
+        // tick, 2 s later, catches up. Only the notifications go on: they change nothing here.
+        if menuOpen {
+            if serviceRunning, let list = readSessionList() { track(list) }
+            return
+        }
         // Use pgrep (passive) to detect the engine. Do NOT probe the port with a
         // real connect(): on macOS every accepted connection spawns `caffeinate`,
         // so a 2s connect-probe kept the Mac awake forever and churned the engine's
         // connection handler (`Input thread exited` every 2s).
         serviceRunning = processRunning()
         portSharedWith = serviceRunning ? otherListener() : nil
+        extraEngines = max(0, enginePids(Self.anyEnginePattern).count - 1)
+        // Again every 30 s: the key is made anew if the engine's config is deleted.
+        if serviceRunning, hostKeyCheckedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+            hostKeyCheckedAt = Date()
+            hostKeyFingerprint = run(enginePath, ["--host-key-fingerprint"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if let (s, a, f) = readEnginePerms() {
             screenOK = s
             accessibilityOK = a
@@ -336,8 +446,9 @@ final class ServerController {
         }
         // A file left behind by a stopped engine names no one.
         let forwarding = serviceRunning ? readForwarding() : [:]
-        cameraSender = forwarding["camera"]
-        microphoneSender = forwarding["microphone"]
+        // The controller chose its name: shown as the sessions list shows it (decision 0047).
+        cameraSender = forwarding["camera"].map { Self.displayName($0) ?? "a controller" }
+        microphoneSender = forwarding["microphone"].map { Self.displayName($0) ?? "a controller" }
         // TCC caches Screen Recording per process: neither the already-running engine
         // nor this app sees a permission just granted. While something's missing, ask a
         // FRESH process (`rdmcd --check-perms`); if it's already granted,
@@ -354,13 +465,19 @@ final class ServerController {
         lanIP = NetworkInfo.primaryLAN()
         tailscaleIP = NetworkInfo.tailscale()
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        passwordSet = readPasswordSet()
+        readHostOptionsIfDue()
         sessions = serviceRunning ? readSessions() : []
         // Like the forwarding file: a file left behind by a stopped engine names no one.
-        sessionNames = serviceRunning ? readSessionNames() : [:]
+        let list = serviceRunning ? readSessionList() : nil
+        let live = list?.live ?? []
+        if live != liveSessions { liveSessions = live }
+        sessionNames = Dictionary(live.map { ($0.address, $0.name) }, uniquingKeysWith: { first, _ in first })
+        // Only from a read that worked: a failed one doesn't end the open sessions.
+        if let list { track(list) }
         cameraExtension.refresh()
         microphoneDriver.refresh()
         refreshCameraFeeder()
+        refreshMicrophoneFeeder()
 
         // If a permission flipped from NO to YES, restart the engine so it starts with
         // the permission already in effect.
@@ -383,12 +500,41 @@ final class ServerController {
         var other: String?
         if cameraState == .installed, let since = cameraInstalledAt, Date().timeIntervalSince(since) >= 5,
            let pid = CameraFeeder.pid(), pid != enginePid() {
-            other = CameraFeeder.programName(pid)
+            other = Self.displayName(CameraFeeder.programName(pid)) ?? "pid \(pid)"
         }
         if other != otherCameraFeeder {
             NSLog("[remotedisplay] camera feeder other than the engine: %@", other ?? "none")
             otherCameraFeeder = other
         }
+    }
+
+    /// Asks Core Audio who plays into Remote Display Microphone's feeder, once it is installed,
+    /// and names the first program that isn't the engine. Off the main thread: a stuck
+    /// coreaudiod would hold up the app (decision 0047).
+    private func refreshMicrophoneFeeder() {
+        guard microphoneState == .installed else {
+            setOtherMicrophoneFeeder(nil)
+            return
+        }
+        guard !microphoneProbing else { return }
+        microphoneProbing = true
+        let engine = enginePid()
+        microphoneQueue.async { [weak self] in
+            let other = MicrophoneFeeder.pids().first(where: { $0 != engine }).map { pid in
+                Self.displayName(CameraFeeder.programName(pid)) ?? "pid \(pid)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.microphoneProbing = false
+                self.setOtherMicrophoneFeeder(other)
+            }
+        }
+    }
+
+    private func setOtherMicrophoneFeeder(_ other: String?) {
+        guard other != otherMicrophoneFeeder else { return }
+        NSLog("[remotedisplay] microphone feeder other than the engine: %@", other ?? "none")
+        otherMicrophoneFeeder = other
     }
 
     /// Local-network access is only meaningful while the engine is up (it does the
@@ -430,24 +576,59 @@ final class ServerController {
         return obj
     }
 
-    /// Who is connected: {"192.168.1.245:37911": "<controller>"}, keyed as `peerAddress`
-    /// writes lsof's peers.
-    private func readSessionNames() -> [String: String] {
-        guard let data = FileManager.default.contents(atPath: sessionsPath),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String]
-        else { return [:] }
-        return obj
+    /// Who is logged in, and the last sessions that ended: {"sessions": [{"id": 3, "address":
+    /// "192.168.1.245:37911", "name": "<controller>", "kind": "control", "since": 1766650000}],
+    /// "ended": [{…, "ended": 1766650100}]}, addresses as `peerAddress` writes lsof's peers.
+    /// nil when there is no file or it can't be read.
+    private func readSessionList() -> (live: [LiveSession], ended: [LiveSession])? {
+        guard let data = FileManager.default.contents(atPath: sessionsPath) else { return nil }
+        return LiveSession.parse(data)
+    }
+
+    /// The sessions lsof sees that haven't logged in: at the password, or about to.
+    var connectionsAtThePassword: [String] {
+        let named = Set(liveSessions.map(\.address))
+        return sessions.filter { !named.contains($0) }
+    }
+
+    /// Ends one session (decision 0045): the engine closes it as RustDesk's own Disconnect
+    /// would, if that session is still the one with this id (its login time goes too). The
+    /// controller can connect again with the password.
+    func endSession(_ session: LiveSession) {
+        if let problem = engineProblem {
+            lastError = problem
+            return
+        }
+        let path = enginePath
+        settingsQueue.async {
+            let since = String(Int(session.since.timeIntervalSince1970))
+            let r = Self.runProcess(path, ["--close-session", String(session.id), since], timeout: 10, mergeStderr: true)
+            DispatchQueue.main.async {
+                if r.output.contains("Done!") {
+                    self.lastError = nil
+                } else {
+                    let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.lastError = r.failure ?? (detail.isEmpty ? "Could not end the session." : detail)
+                }
+                self.refresh()
+            }
+        }
     }
 
     private func processRunning() -> Bool { enginePid() != nil }
 
-    /// The engine as launchd runs it: the bundled binary with exactly `--server`.
+    /// The engine as launchd runs it: this bundle's binary with exactly `--server`.
     /// Anchored so that shells or scripts merely mentioning the name do not match.
-    private static let enginePattern = "/Contents/MacOS/rdmcd --server$"
+    private var enginePattern: String { enginePathPattern + " --server$" }
+    /// Any engine, extra arguments or not, for counting them.
+    private static let anyEnginePattern = "/MacOS/rdmcd --server"
 
-    private func enginePid() -> Int32? {
-        let out = run("/usr/bin/pgrep", ["-f", Self.enginePattern])
-        return out.split(separator: "\n").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }.first
+    private func enginePid() -> Int32? { enginePids(enginePattern).first }
+
+    /// This user's processes only: another account's engine is no concern of this app's.
+    private func enginePids(_ pattern: String) -> [Int32] {
+        let out = run("/usr/bin/pgrep", ["-U", "\(getuid())", "-f", pattern])
+        return out.split(separator: "\n").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
     }
 
     /// The first process other than the engine that listens on the service port, by name
@@ -506,17 +687,143 @@ final class ServerController {
         return "[\(String(cString: text))]\(port)"
     }
 
-    /// `password = '...'` non-empty in RemoteDisplayMC.toml (the engine stores it encrypted).
-    private func readPasswordSet() -> Bool {
-        guard let s = try? String(contentsOfFile: mainConfigPath, encoding: .utf8) else { return false }
-        for line in s.split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("password = ") {
-                let v = t.dropFirst("password = ".count).trimmingCharacters(in: CharacterSet(charactersIn: "'\" "))
-                return !v.isEmpty
+    /// nil without the file or the line.
+    // MARK: - Host settings (decision 0042)
+
+    /// Every 30 s, and as soon as the engine's configuration file changes: the engine
+    /// rewrites it whenever a setting changes, whoever changed it.
+    private func readHostOptionsIfDue(force: Bool = false) {
+        guard !uninstalled else { return }
+        guard engineProblem == nil, !hostOptionsReading else { return }
+        let modified = (try? FileManager.default.attributesOfItem(atPath: configPath))?[.modificationDate] as? Date
+        let due = force || hostOptionsReadAt.map { Date().timeIntervalSince($0) > 30 } ?? true
+            || modified != hostOptionsConfigDate
+        guard due else { return }
+        hostOptionsReading = true
+        hostOptionsReadAt = Date()
+        hostOptionsConfigDate = modified
+        let path = enginePath
+        DispatchQueue.global(qos: .utility).async {
+            let out = Self.runProcess(path, ["--host-options"], timeout: 5).output
+            let parsed = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: String]
+            DispatchQueue.main.async {
+                self.hostOptionsReading = false
+                guard let parsed else { return }
+                self.whenMenuClosed { self.applyHostOptions(parsed) }
             }
         }
-        return false
+    }
+
+    private func applyHostOptions(_ read: [String: String]) {
+        var options = read
+        for (key, pending) in pendingHostOptions {
+            if read[key] == pending.value || Date() >= pending.until {
+                pendingHostOptions[key] = nil
+            } else {
+                options[key] = pending.value
+            }
+        }
+        if options != hostOptions { hostOptions = options }
+        passwordSet = hostOptions["rd-password-set"] == "Y"
+        passwordNeedsUpgrade = passwordSet && hostOptions["rd-password-strong"] != "Y"
+    }
+
+    /// A switch is on ("Y" in the engine's report).
+    func hostSwitch(_ key: String) -> Bool { hostOptions[key] == "Y" }
+
+    /// The IP whitelist's entries, trimmed as the engine reads them.
+    private var whitelistEntries: Set<String> {
+        Set((hostOptions["whitelist"] ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+    var tailscaleOnly: Bool {
+        whitelistEntries == Set(Self.tailscaleOnly.split(separator: ",").map(String.init))
+    }
+    /// A whitelist the owner wrote by hand: shown, not changed by the switch.
+    /// A whitelist written by hand that limits who connects: one with "0.0.0.0" or a /0 range
+    /// admits every address, as the engine reads it, so it counts as none.
+    var customWhitelist: String? {
+        let entries = whitelistEntries
+        let admitsAll = entries.contains { $0 == "0.0.0.0" || $0.hasSuffix("/0") }
+        return entries.isEmpty || tailscaleOnly || admitsAll ? nil : (hostOptions["whitelist"] ?? "")
+    }
+    var viewOnly: Bool { hostOptions["access-mode"] == "view" }
+    var autoDisconnectMinutes: Int { Int(hostOptions["auto-disconnect-timeout"] ?? "") ?? 10 }
+
+    /// The held security keys as the engine reports them: what the Settings window says
+    /// about logins, instead of fixed text.
+    var loginSummary: (text: String, ok: Bool)? {
+        guard !hostOptions.isEmpty else { return nil }
+        var problems: [String] = []
+        if hostOptions["approve-mode"] != "password" || hostOptions["verification-method"] != "use-permanent-password" {
+            problems.append("logins aren't password-only")
+        }
+        let rendezvous = hostOptions["custom-rendezvous-server"] ?? ""
+        if !["", "127.0.0.1"].contains(rendezvous) || !(hostOptions["relay-server"] ?? "").isEmpty
+            || !(hostOptions["api-server"] ?? "").isEmpty {
+            problems.append("an outside server is configured")
+        }
+        if !problems.isEmpty {
+            let text = problems.joined(separator: "; ")
+            return (text.prefix(1).uppercased() + text.dropFirst(), false)
+        }
+        let who = tailscaleOnly ? "Tailscale only" : customWhitelist != nil ? "listed addresses only" : "any address"
+        let what = twoFactorOn ? "Permanent password and code" : "Permanent password"
+        return ("\(what) · no server · \(who)", true)
+    }
+
+    /// One of the server app's settings, through `rdmcd --set-host-option` (the running engine
+    /// over IPC, or its file while the service is off). `shown` is the value the engine will
+    /// report, kept on screen until it does.
+    func setHostOption(_ key: String, _ value: String, shown: String? = nil) {
+        if let problem = engineProblem {
+            lastError = problem
+            return
+        }
+        let display = shown ?? value
+        // On screen while the command runs (it can wait for the owner), then until the engine
+        // reports it.
+        pendingHostOptions[key] = (display, .distantFuture)
+        hostOptions[key] = display
+        let path = enginePath
+        // One queue per setting: a change waiting for the owner holds up only later changes of
+        // the same setting, not a restriction made meanwhile.
+        settingQueue(key).async {
+            // A change that weakens this Mac waits for the owner check the engine shows.
+            let r = Self.runProcess(path, ["--set-host-option", key, value],
+                                    timeout: Self.ownerCheckTimeout, mergeStderr: true)
+            DispatchQueue.main.async {
+                if r.output.contains("Done!") {
+                    self.lastError = nil
+                    if self.pendingHostOptions[key]?.value == display {
+                        self.pendingHostOptions[key] = (display, Date().addingTimeInterval(10))
+                    }
+                } else {
+                    self.pendingHostOptions[key] = nil
+                    let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.lastError = r.failure ?? (detail.isEmpty ? "Could not change the setting." : detail)
+                }
+                self.readHostOptionsIfDue(force: true)
+            }
+        }
+    }
+
+    func setHostSwitch(_ key: String, _ on: Bool) { setHostOption(key, on ? "Y" : "N") }
+
+    func setTailscaleOnly(_ on: Bool) {
+        setHostOption("whitelist", on ? "tailscale" : "", shown: on ? Self.tailscaleOnly : "")
+    }
+
+    func setViewOnly(_ on: Bool) { setHostOption("access-mode", on ? "view" : "") }
+
+    /// Auto-disconnect: nil turns it off, otherwise after that many idle minutes.
+    func setAutoDisconnect(minutes: Int?) {
+        if let minutes {
+            setHostOption("auto-disconnect-timeout", String(minutes))
+            setHostOption("allow-auto-disconnect", "Y")
+        } else {
+            setHostOption("allow-auto-disconnect", "N")
+        }
     }
 
     /// Permissions as seen by a fresh engine process (`--check-perms`).
@@ -665,6 +972,8 @@ final class ServerController {
             }
             ensureConfig()
             writeAgentPlist()
+            offerOpenAtLoginOnce()
+            notifier.requestAuthorizationIfUndecided()
             // Avoid a double bind of port 21118 / the IPC socket with the legacy
             // headless path (install-host.sh, label io.github.p-aq.rdmc.engine).
             runLaunchctl(["bootout", "\(guiDomain)/io.github.p-aq.rdmc.engine"])
@@ -713,17 +1022,46 @@ final class ServerController {
     /// Who was connected stays in the engine's last rdmc-sessions.json once it
     /// stops; a stopped engine has no sessions, so the file goes with it.
     private func forgetSessions() {
+        // Its last word first, then whatever was still open ended now.
+        if let list = readSessionList() { track(list) }
+        report(tracker.stopped(at: Date()))
         try? FileManager.default.removeItem(atPath: sessionsPath)
     }
 
+    /// A read of the engine's file: notifications, and the window's Recent list.
+    private func track(_ list: (live: [LiveSession], ended: [LiveSession])) {
+        notifier.readStatusIfDue()
+        report(tracker.read(live: list.live, ended: list.ended, at: Date()))
+    }
+
+    private func report(_ changes: SessionTracker.Changes) {
+        notifier.tell(changes)
+        let ended = changes.before + changes.cameAndWent + changes.ended
+        guard !ended.isEmpty else { return }
+        // Newest first. Observed state, so not while the menu is open.
+        whenMenuClosed { [weak self] in
+            guard let self else { return }
+            let known = Set(self.recentSessions.map(\.key))
+            let new = ended.filter { !known.contains($0.key) }
+                .sorted { ($0.ended ?? $0.since) > ($1.ended ?? $1.since) }
+            if !new.isEmpty { self.recentSessions = Array((new + self.recentSessions).prefix(20)) }
+        }
+    }
+
     private var quitting = false
+    /// Set by the uninstaller: from then on the app writes no file or default back.
+    var uninstalled = false
 
     /// Plain-text trace for the quit/service paths: NSLog output is not reachable
     /// with `log show` over ssh, and the user can send this file with a bug report.
     func trace(_ line: String) {
         NSLog("[remotedisplay] %@", line)
+        // Once uninstalled, nothing is written back (decision 0045).
+        guard !uninstalled else { return }
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
         let path = logDir + "/app.log"
+        // At launch and as it grows: the app can run for months (decision 0045).
+        Self.rotateIfBig(path)
         let stamp = ISO8601DateFormatter().string(from: Date())
         if let h = FileHandle(forWritingAtPath: path) ?? { FileManager.default.createFile(atPath: path, contents: nil); return FileHandle(forWritingAtPath: path) }() {
             h.seekToEndOfFile(); h.write("\(stamp) \(line)\n".data(using: .utf8)!); h.closeFile()
@@ -746,57 +1084,82 @@ final class ServerController {
     private func writeAgentPlist() {
         try? FileManager.default.createDirectory(atPath: NSHomeDirectory() + "/Library/LaunchAgents", withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-        let plist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Label</key><string>\(Self.agentLabel)</string>
-            <key>AssociatedBundleIdentifiers</key><array><string>io.github.p-aq.rdmc.server</string></array>
-            <key>ProgramArguments</key>
-            <array>
-                <string>\(enginePath)</string>
-                <string>--server</string>
-            </array>
-            <key>RunAtLoad</key><true/>
-            <key>LimitLoadToSessionType</key><string>Aqua</string>
-            <key>StandardOutPath</key><string>\(logDir)/engine.log</string>
-            <key>StandardErrorPath</key><string>\(logDir)/engine.log</string>
-        </dict>
-        </plist>
-        """
-        try? plist.write(toFile: agentPlistPath, atomically: true, encoding: .utf8)
+        // Serialized, not text with the paths pasted in: a path with & or < stays a path
+        // (decision 0045).
+        guard let data = try? PropertyListSerialization.data(
+            fromPropertyList: Self.agentPlist(enginePath: enginePath, logDir: logDir),
+            format: .xml, options: 0)
+        else { return }
+        try? data.write(to: URL(fileURLWithPath: agentPlistPath), options: .atomic)
     }
 
+    static func agentPlist(enginePath: String, logDir: String) -> [String: Any] {
+        [
+            "Label": agentLabel,
+            "AssociatedBundleIdentifiers": ["io.github.p-aq.rdmc.server"],
+            "ProgramArguments": [enginePath, "--server"],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua",
+            "StandardOutPath": logDir + "/engine.log",
+            "StandardErrorPath": logDir + "/engine.log",
+        ]
+    }
+
+    /// A log file past 1 MiB becomes `<name>.1` (one older copy), at each launch (0045).
+    static func rotateIfBig(_ path: String, max: Int = 1 << 20) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int ?? 0
+        guard size > max else { return }
+        let older = path + ".1"
+        try? FileManager.default.removeItem(atPath: older)
+        try? FileManager.default.moveItem(atPath: path, toPath: older)
+    }
+
+    /// Only a missing or empty file gets the template. Rewriting a file that didn't match a
+    /// fixed text dropped the owner's whitelist and switches; the engine now puts the
+    /// security keys back itself, with its own TOML parser, at every start (decision 0042).
     private func ensureConfig() {
         try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
         let current = (try? String(contentsOfFile: configPath, encoding: .utf8)) ?? ""
-        if !current.contains("direct-server = 'Y'") {
+        if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try? serverlessConfig.write(toFile: configPath, atomically: true, encoding: .utf8)
         }
     }
 
     private func pkillEngine() {
-        pkill(Self.enginePattern)
+        pkill(enginePathPattern + " --server$")
         pkillHelpers()
     }
 
-    /// The engine spawns helper processes from the same bundle (`rdmcd
-    /// --cm-no-ui`, the connection manager, once a client has connected) that outlive it
-    /// when the service is stopped or the app quits. Left behind, they keep the bundle
-    /// "in use" (Finder refuses to replace the app) and hold the old version's code.
-    private static let helperPattern = "/Contents/MacOS/rdmcd --(cm|cm-no-ui)"
+    /// This bundle's engine and nothing else: its full path, as a pattern (decision 0045). The
+    /// path of another copy of the app, or a process that only mentions the name, doesn't match.
+    private var enginePathPattern: String { "^" + Self.posixEscaped(enginePath) }
+
+    /// `text` as a POSIX extended regex that matches only itself, for pgrep and pkill.
+    static func posixEscaped(_ text: String) -> String {
+        var out = ""
+        for ch in text {
+            if "\\.[]()*+?{}|^$".contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+
+    // The engine spawns helper processes from the same bundle (`rdmcd
+    // --cm-no-ui`, the connection manager, once a client has connected) that outlive it
+    // when the service is stopped or the app quits. Left behind, they keep the bundle
+    // "in use" (Finder refuses to replace the app) and hold the old version's code.
 
     private func pkillHelpers() {
         // The connection manager ignores SIGTERM (a 1.0.7 one survived two of them on
         // Sam's Mac); it has nothing to clean up, so SIGKILL it.
-        pkill(Self.helperPattern, signal: "-KILL")
+        pkill(enginePathPattern + " --(cm|cm-no-ui)( |$)", signal: "-KILL")
     }
 
+    /// This user's processes only (decision 0045).
     private func pkill(_ pattern: String, signal: String? = nil) {
         let k = Process()
         k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        k.arguments = (signal.map { [$0] } ?? []) + ["-f", pattern]
+        k.arguments = (signal.map { [$0] } ?? []) + ["-U", "\(getuid())", "-f", pattern]
         k.standardError = Pipe()
         try? k.run(); k.waitUntilExit()
     }
@@ -813,7 +1176,11 @@ final class ServerController {
 
     // MARK: - Update check
 
+    /// One GET of this fork's latest release from api.github.com, with the app's version in
+    /// the User-Agent and nothing else of this Mac; GitHub sees the address it comes from. It
+    /// downloads and installs nothing. Off with the switch in the window (decision 0045).
     func checkForUpdate() {
+        guard updateCheckEnabled, !uninstalled else { return }
         var req = URLRequest(url: Self.releasesAPI)
         req.timeoutInterval = 10
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -825,7 +1192,10 @@ final class ServerController {
                   var tag = json["tag_name"] as? String else { return }
             if tag.hasPrefix("v") { tag.removeFirst() }
             let newer = Self.isNewer(tag, than: current)
-            DispatchQueue.main.async { self?.updateAvailable = newer ? tag : nil }
+            DispatchQueue.main.async {
+                guard let self, self.updateCheckEnabled else { return }
+                self.updateAvailable = newer ? tag : nil
+            }
         }.resume()
     }
 
@@ -890,6 +1260,23 @@ final class ServerController {
 
     // MARK: - Open at login
 
+    /// The LaunchAgent starts the engine at every login, whether or not this app opens then;
+    /// without the app no icon shows that the service listens or who is connected. So the
+    /// first time the service is turned on the app opens at login too, once: an owner who
+    /// turns that off later keeps it off, and the window then says what it means (0045).
+    private func offerOpenAtLoginOnce() {
+        let key = "openAtLoginOffered"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        guard SMAppService.mainApp.status == .notRegistered else { return }
+        do {
+            try SMAppService.mainApp.register()
+            trace("open at login turned on with the service")
+        } catch {
+            trace("open at login not turned on: \(error.localizedDescription)")
+        }
+    }
+
     func setLaunchAtLogin(_ on: Bool) {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
@@ -905,7 +1292,11 @@ final class ServerController {
     /// Sets the permanent password. `--set-lan-password` talks IPC to the running
     /// engine, so it requires the service to be on. Never leaves the UI hanging:
     /// fails with a clear message if the engine doesn't start or doesn't respond.
-    func changePassword(_ password: String, completion: @escaping (Bool, String) -> Void) {
+    /// While one is set the engine wants the current one too, or, with `forgot`, macOS's own
+    /// check of the Mac's owner (Touch ID or the login password), which waits up to 2 minutes
+    /// for an answer (decision 0042).
+    func changePassword(current: String?, new password: String, forgot: Bool = false,
+                        completion: @escaping (Bool, String) -> Void) {
         if let problem = engineProblem {
             completion(false, problem)
             return
@@ -915,9 +1306,15 @@ final class ServerController {
             return
         }
         let path = enginePath
+        let args = forgot ? ["--set-lan-password", "--forgot"] : ["--set-lan-password"]
+        let input = (forgot ? [] : current.map { [$0] } ?? []) + [password]
         DispatchQueue.global().async {
             // Over stdin, not argv: an argument is visible to every user in `ps`.
-            let r = Self.runProcess(path, ["--set-lan-password"], timeout: 15, mergeStderr: true, stdin: password + "\n")
+            // Without the current password (none yet, or forgotten), the engine asks macOS to
+            // confirm the owner first (decision 0044).
+            let r = Self.runProcess(path, args,
+                                    timeout: forgot || current == nil ? Self.ownerCheckTimeout : 15,
+                                    mergeStderr: true, stdin: input.map { $0 + "\n" }.joined())
             let ok = r.output.contains("Done!")
             let msg: String
             if ok {
@@ -926,15 +1323,102 @@ final class ServerController {
                 msg = failure
             } else {
                 let detail = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                msg = detail.isEmpty
-                    ? "The engine did not accept the password (exit status \(r.status ?? -1))."
-                    : detail.replacingOccurrences(of: "set-lan-password failed: ", with: "Could not set the password: ")
+                if detail.contains("no usable password") {
+                    msg = "This Mac has no usable password: use “Forgot it?” to set one."
+                } else {
+                    msg = detail.isEmpty
+                        ? "The engine did not accept the password (exit status \(r.status ?? -1))."
+                        : detail.replacingOccurrences(of: "set-lan-password failed: ", with: "Could not set the password: ")
+                }
             }
             DispatchQueue.main.async {
                 self.refresh()
+                self.readHostOptionsIfDue(force: true)
                 completion(ok, msg)
             }
         }
+    }
+
+    // MARK: - Two-factor login (decision 0048)
+
+    /// "Y" on, "N" off, "unreadable" (a key the engine can't read: logins need a code no one
+    /// has): from `--host-options`; nil until read.
+    var twoFactor: String? { hostOptions["rd-2fa"] }
+    var twoFactorOn: Bool { twoFactor == "Y" || twoFactor == "unreadable" }
+    /// The controllers that may skip the code, by name; known while the service runs.
+    var trustedControllers: [String] {
+        (hostOptions["rd-2fa-trusted"] ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// A new key, for the owner's authenticator app: shown once, during set-up.
+    struct TwoFactorKey {
+        let url: String
+        let secret: String
+        let issuer: String
+        let account: String
+    }
+
+    /// `rdmcd --two-factor …`, run by the running engine, which keeps the key. `begin`, `off`
+    /// and a new key while one is on can wait for macOS's owner check.
+    private func runTwoFactor(_ command: String, stdin: String? = nil,
+                           completion: @escaping (_ output: String?, _ error: String?) -> Void) {
+        if let problem = engineProblem {
+            completion(nil, problem)
+            return
+        }
+        guard serviceRunning else {
+            completion(nil, "Turn the service on first: the running engine keeps the key.")
+            return
+        }
+        let path = enginePath
+        settingQueue("rd-2fa").async {
+            let r = Self.runProcess(path, ["--two-factor", command], timeout: Self.ownerCheckTimeout,
+                                    stdin: stdin)
+            let lines = r.output.split(separator: "\n").map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            let failed = lines.first { $0.hasPrefix("two-factor failed: ") }
+                .map { String($0.dropFirst("two-factor failed: ".count)) }
+            let answer = command == "begin" ? lines.last { $0.hasPrefix("{") }
+                : lines.contains("Done!") ? "" : nil
+            DispatchQueue.main.async {
+                self.readHostOptionsIfDue(force: true)
+                if let answer, failed == nil {
+                    completion(answer, nil)
+                } else {
+                    let message = failed.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+                    completion(nil, message ?? r.failure ?? "The engine didn't answer (exit status \(r.status ?? -1)).")
+                }
+            }
+        }
+    }
+
+    /// Makes a new key (the current one stays in use until a code from the new one turns it on).
+    func beginTwoFactor(completion: @escaping (TwoFactorKey?, String?) -> Void) {
+        runTwoFactor("begin") { output, error in
+            guard let output,
+                  let json = (try? JSONSerialization.jsonObject(with: Data(output.utf8))) as? [String: String],
+                  let url = json["url"], let secret = json["secret"] else {
+                completion(nil, error ?? "The engine's answer had no key.")
+                return
+            }
+            completion(TwoFactorKey(url: url, secret: secret, issuer: json["issuer"] ?? "",
+                                    account: json["account"] ?? ""), nil)
+        }
+    }
+
+    /// The first code from the new key: turns it on.
+    func confirmTwoFactor(code: String, completion: @escaping (String?) -> Void) {
+        runTwoFactor("confirm", stdin: code + "\n") { _, error in completion(error) }
+    }
+
+    func turnOffTwoFactor(completion: @escaping (String?) -> Void) {
+        runTwoFactor("off") { _, error in completion(error) }
+    }
+
+    /// Every trusted controller needs a code again at its next login.
+    func forgetTrustedControllers(completion: @escaping (String?) -> Void) {
+        runTwoFactor("forget-devices") { _, error in completion(error) }
     }
 
     // MARK: - Camera and microphone sharing
@@ -954,7 +1438,7 @@ final class ServerController {
         pendingDeviceForward = (on, Date().addingTimeInterval(10))
         deviceForwardOn = on
         let path = enginePath
-        DispatchQueue.global().async {
+        settingsQueue.async {
             let r = Self.runProcess(path, ["--set-device-forward", on ? "on" : "off"], timeout: 15, mergeStderr: true)
             DispatchQueue.main.async {
                 if !r.output.contains("Done!") {

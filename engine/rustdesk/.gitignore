@@ -60,6 +60,7 @@ flutter/web/
 /third_party/libdrmtap/
 # Local git worktrees
 .worktrees/
+flutter/*.sh
 # remotedisplay (deploy helpers)
 config.local.json
 *.log

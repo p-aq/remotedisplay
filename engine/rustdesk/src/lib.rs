@@ -14,6 +14,16 @@ mod server;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
 mod client;
+// remotedisplay: the controller's network scan and clipboard settings (decision 0046)
+mod controller_settings;
+// remotedisplay: encrypted, host-authenticated direct sessions (decision 0041)
+mod host_key;
+// remotedisplay: the host's log files beyond hbb_common's logger (decision 0045)
+#[cfg(all(target_os = "macos", not(feature = "flutter")))]
+mod log_files;
+// remotedisplay: the host's policy and the owner's settings (decision 0042)
+#[cfg(not(target_os = "ios"))]
+mod host_policy;
 mod lan;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;
@@ -43,6 +53,8 @@ pub mod flutter;
 pub mod flutter_ffi;
 use common::*;
 mod auth_2fa;
+// remotedisplay: two-factor login on the Mac host, its key in the login Keychain (decision 0048)
+mod host_2fa;
 mod trusted_devices;
 #[cfg(not(target_os = "ios"))]
 mod clipboard;
