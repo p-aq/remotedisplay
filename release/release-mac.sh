@@ -5,6 +5,8 @@
 #   RDMC-<ver>-macos-client.dmg          macOS client (client/build-sign.sh + hdiutil)
 #   RDMC-Server-<ver>-macos.dmg          Remote Display MC Server.app (server-mac/make sign)
 #   RDMC-<ver>-ios.ipa                   iOS client signed with the development cert
+# Each DMG carries LICENSE.txt, NOTICE.md and THIRD-PARTY-LICENSES.txt beside the app; the
+# server's also carries BlackHole-LICENSE.txt, for its microphone driver (#106).
 # With --upload it publishes them itself; release/release-fetch-mac.ps1 on the Windows PC is
 # the alternative when the Mac's gh can't publish (scp, then upload from there).
 #
@@ -86,11 +88,21 @@ notarize_app() { # notarize_app <App.app>: verify the signature, notarize a zip 
   xcrun stapler staple -q "$app"; echo "stapled: $app"
 }
 
-make_dmg() { # make_dmg <App.app> <output.dmg> <volname>
+make_dmg() { # make_dmg <App.app> <output.dmg> <volname> [<licence file> <its name in the DMG>]...
   local app="$1" dmg="$2" vol="$3" stage
+  shift 3
   stage=$(mktemp -d); cp -R "$app" "$stage/"; ln -s /Applications "$stage/Applications"
-  # AGPL: ship the license text and the third-party notices with the binaries.
+  # The licences travel with the binaries (#106): the AGPL text and the notices; the licences
+  # and patent grants of the codec libraries the engine links, which both apps contain (LGPL
+  # 2.1 and the BSD licences ask for them with the binary); and any the caller adds, such as
+  # BlackHole's GPL-3.0, which sections 4 and 6 want with the server's microphone driver.
   cp "$ROOT/LICENSE" "$stage/LICENSE.txt"; cp "$ROOT/NOTICE.md" "$stage/NOTICE.md"
+  cp "$ROOT/THIRD-PARTY-LICENSES.txt" "$stage/THIRD-PARTY-LICENSES.txt"
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || { echo "make_dmg: $1 has no name for the DMG" >&2; rm -rf "$stage"; exit 1; }
+    cp "$1" "$stage/$2"; shift 2
+  done
+  echo "dmg contents: $(cd "$stage" && ls | tr '\n' ' ')"
   rm -f "$dmg"; hdiutil create -volname "$vol" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
   rm -rf "$stage"
   if [ $NOTARIZE = 1 ]; then # signed + notarized + stapled DMG: Gatekeeper accepts it offline too
@@ -261,7 +273,8 @@ if [ $SKIP_SERVER = 0 ]; then
     "$ROOT/server-mac/.build/Remote Display MC Server.app/Contents/MacOS/rdmcd" "$SERVER_MACOS" || exit 1
   bash "$ROOT/release/check-build-paths.sh" "$ROOT/server-mac/.build/Remote Display MC Server.app" || exit 1
   notarize_app "$ROOT/server-mac/.build/Remote Display MC Server.app"
-  make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server"
+  make_dmg "$ROOT/server-mac/.build/Remote Display MC Server.app" "$OUT/RDMC-Server-$VER-macos.dmg" "Remote Display MC Server" \
+    "$ROOT/server-mac/AudioDriver/BlackHole/LICENSE" BlackHole-LICENSE.txt
 fi
 
 # 4) iOS: signed build (development) packaged as a .ipa (Payload/). Install with
@@ -295,11 +308,21 @@ if [ "$UPLOAD" = 1 ]; then
   if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$SHA" ]; then
     echo "ERROR: $TAG in $RELEASE_REPO is commit $TAG_SHA, not $SHA; bump the version"; exit 1
   fi
+  # FFmpeg's source goes beside the binaries that contain it (LGPL 2.1 section 6(d);
+  # THIRD-PARTY-LICENSES.txt says so, #106): the archive the build used, as vcpkg named it,
+  # checked against the SHA-512 that the port pins.
+  FF_PORT="$ROOT/engine/rustdesk/res/vcpkg/ffmpeg"
+  FF_VER="$(sed -n 's/^ *"version": *"\(.*\)",*$/\1/p' "$FF_PORT/vcpkg.json")"
+  FF_SRC="$VCPKG_ROOT/downloads/ffmpeg-ffmpeg-n$FF_VER.tar.gz"
+  FF_SHA="$(awk '$1 == "SHA512" {print $2}' "$FF_PORT/portfile.cmake")"
+  [ -n "$FF_VER" ] && [ -n "$FF_SHA" ] \
+    && [ "$(shasum -a 512 "$FF_SRC" 2>/dev/null | cut -d' ' -f1)" = "$FF_SHA" ] \
+    || { echo "ERROR: $FF_SRC is missing or isn't the archive that $FF_PORT/portfile.cmake pins"; exit 1; }
   if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
     gh release create "$TAG" --repo "$RELEASE_REPO" --target "$SHA" --title "Remote Display MC $VER" --notes "Build $VER."
   fi
   # Upload only THIS version's artifacts (don't overwrite Windows's if they're already there).
   FILES=("$OUT"/RDMC-*"$VER"-*)   # "-*": 1.0.16-paq.1 leaves 1.0.16-paq.10's files out
-  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" --repo "$RELEASE_REPO" --clobber
+  [ -e "${FILES[0]}" ] && gh release upload "$TAG" "${FILES[@]}" "$FF_SRC" --repo "$RELEASE_REPO" --clobber
   echo "uploaded to GitHub Releases ($TAG)"
 fi

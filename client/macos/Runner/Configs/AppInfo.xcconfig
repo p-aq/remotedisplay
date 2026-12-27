@@ -11,4 +11,4 @@ PRODUCT_NAME = RemoteDisplayMC
 PRODUCT_BUNDLE_IDENTIFIER = io.github.p-aq.rdmc.client
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Remote Display MC, an independent fork of Remote Display (copyright © 2026 Samuel Rioja), built on RustDesk. Licensed under AGPL-3.0.
+PRODUCT_COPYRIGHT = Remote Display MC, an independent fork of Remote Display (copyright © 2026 Samuel Rioja), built on RustDesk. Licensed under AGPL-3.0. Contains FFmpeg, © the FFmpeg developers, under the LGPL 2.1 or later, and other libraries: see THIRD-PARTY-LICENSES.txt.
